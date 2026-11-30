@@ -207,7 +207,7 @@ window.ERMStorage = (() => {
             : deepClone(window.ERMDefaults.expenses.cards)
         },
         contacts: Array.isArray(parsed.contacts)
-          ? parsed.contacts.map((item) => ({ ...item, isFriend: Boolean(item?.isFriend) }))
+          ? parsed.contacts.map((item) => ({ ...item, isFriend: Boolean(item?.isFriend), source: ['marketplace', 'instagram', 'whatsapp', 'correo'].includes(String(item?.source || '').toLowerCase()) ? String(item.source).toLowerCase() : '' }))
           : deepClone(window.ERMDefaults.contacts),
         orders: Array.isArray(parsed.orders) ? parsed.orders : deepClone(window.ERMDefaults.orders),
         finance: {
@@ -514,6 +514,9 @@ window.ERMStorage = (() => {
         // Solo en "Ajuste de cuadre": saldo real del banco en la fecha del cuadre.
         bankBalance: Number(entry.bankBalance || 0) || 0,
         savingsEndDate: String(entry.savingsEndDate || ''),
+        // Referencia del documento (el archivo queda en la carpeta local, no en la app).
+        docType: ['boleta', 'factura', 'comprobante', 'otro'].includes(entry.docType) ? entry.docType : '',
+        docFolio: String(entry.docFolio || ''),
         attachments: normalizeAttachments(entry.attachments || []),
         pdfDataUrl: String(entry.pdfDataUrl || ''),
         pdfName: String(entry.pdfName || ''),

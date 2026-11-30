@@ -330,6 +330,20 @@ Objetivo
     return String(attachment?.dataUrl || '');
   }
 
+  // Un adjunto está "guardado" solo si trae su contenido (dataUrl). Los de la app de escritorio
+  // antigua guardaban solo la ruta del archivo en el computador (storagePath) y no se pueden abrir.
+  function isAttachmentDesktopOnly(attachment) {
+    return Boolean(attachment && !attachment.dataUrl && attachment.storagePath);
+  }
+
+  function alertMissingAttachment(attachment) {
+    if (isAttachmentDesktopOnly(attachment)) {
+      window.alert(`Este documento es de la app de escritorio antigua y no está guardado en la app.\n\nLo tienes en tu Escritorio, en la carpeta «${DOCS_ROOT_FOLDER}» (el detalle de cada archivo está en INDICE.csv). Original: ${attachment.fileName || ''}`);
+      return;
+    }
+    window.alert('No se pudo abrir el documento adjunto: el archivo está vacío o dañado.');
+  }
+
   function legacyOrderInvoiceAttachment(order) {
     if (!order?.invoicePdfDataUrl) return null;
     return {
@@ -364,6 +378,112 @@ Objetivo
       dataUrl: entry.pdfDataUrl,
       category: 'expense'
     };
+  }
+
+  // ── Documentos (boletas, facturas, comprobantes) ──────────────────────────────────────
+  // Desde 2.1.8 la app NO guarda el archivo: guarda una referencia (tipo + folio) y sugiere el
+  // nombre y la carpeta donde dejarlo en el computador (Escritorio › Adjuntos AndiApp).
+  // Los adjuntos antiguos que sí traen su contenido (dataUrl) se pueden seguir viendo.
+  const DOC_TYPES = [
+    { key: 'boleta', label: 'Boleta' },
+    { key: 'factura', label: 'Factura' },
+    { key: 'comprobante', label: 'Comprobante' },
+    { key: 'otro', label: 'Otro' }
+  ];
+  const DOCS_ROOT_FOLDER = 'Adjuntos AndiApp';
+  const DOC_FOLDERS = {
+    order: '1 Ventas (OT)',
+    expense: '2 Gastos fijos',
+    finance: '3 Compras y movimientos (Finanzas)'
+  };
+
+  function normalizeDocType(value) {
+    const key = String(value || '').toLowerCase();
+    return DOC_TYPES.some((item) => item.key === key) ? key : '';
+  }
+
+  function getDocLabel(owner) {
+    const type = normalizeDocType(owner?.docType);
+    if (!type) return '';
+    const folio = String(owner?.docFolio || '').trim();
+    const label = DOC_TYPES.find((item) => item.key === type).label;
+    if (!folio) return label;
+    return type === 'boleta' ? `${label} folio ${folio}` : `${label} ${folio}`;
+  }
+
+  // Tiene documento si quedó registrada la referencia o si trae un adjunto antiguo.
+  function hasOwnerDocument(owner, legacyFn) {
+    return Boolean(normalizeDocType(owner?.docType)) || Boolean(getPrimaryAttachment(owner, legacyFn));
+  }
+
+  function orderHasDocument(order) {
+    return hasOwnerDocument(order, legacyOrderInvoiceAttachment);
+  }
+
+  function cleanDocFileName(text) {
+    return String(text || '').replace(/[\/\\:*?"<>|]/g, '-').replace(/\s+/g, ' ').trim().slice(0, 80);
+  }
+
+  function getOrderDocFile(order) {
+    const label = getDocLabel(order) || 'Boleta folio ___';
+    const name = cleanDocFileName(`${order?.orderNumber || 'OT'} ${order?.customerName || ''} - ${label}`);
+    return { folder: DOC_FOLDERS.order, name: `${name}.pdf` };
+  }
+
+  function getExpenseDocFile(card, entry, index) {
+    const cardName = cleanDocFileName(card?.name || 'Gasto');
+    const period = String(entry?.date || getExpenseEntryDueDate(card, index) || '').slice(0, 7);
+    const name = cleanDocFileName(period ? `${period} ${cardName}` : `${cardName} ${entry?.label || ''}`);
+    return { folder: `${DOC_FOLDERS.expense}/${cardName}`, name: `${name}.pdf` };
+  }
+
+  function getFinanceDocFile(entry) {
+    const title = entry?.title || 'movimiento';
+    const name = cleanDocFileName(`${entry?.date || ''} ${entry?.category || ''} - ${title}`);
+    return { folder: DOC_FOLDERS.finance, name: `${name}.pdf` };
+  }
+
+  function renderDocTypeOptions(selected) {
+    const current = normalizeDocType(selected);
+    return `<option value="">Sin documento</option>${DOC_TYPES.map((item) => `<option value="${item.key}" ${current === item.key ? 'selected' : ''}>${item.label}</option>`).join('')}`;
+  }
+
+  // Línea "Guárdalo como…" con botón para copiar el nombre del archivo.
+  function renderDocFileHint(file, { id = '' } = {}) {
+    return `<div class="doc-file-hint" ${id ? `id="${id}"` : ''}>
+        <span class="doc-file-folder">${sanitize(DOCS_ROOT_FOLDER)} › ${sanitize(file.folder.replace(/\//g, ' › '))}</span>
+        <span class="doc-file-name mono">${sanitize(file.name)}</span>
+        <button type="button" class="btn btn-soft btn-xs" data-action="copy-doc-file-name" data-name="${sanitize(file.name)}" title="Copiar el nombre para guardar el archivo con él">Copiar nombre</button>
+      </div>`;
+  }
+
+  // Botones Ver / Descargar de un adjunto antiguo (solo si trae su contenido).
+  function renderLegacyAttachmentLinks(attachment, viewAttrs, downloadAttrs) {
+    if (!attachment) return '';
+    if (isAttachmentDesktopOnly(attachment)) {
+      return `<span class="small doc-legacy" title="Archivo de la app de escritorio antigua: está en ${sanitize(DOCS_ROOT_FOLDER)}, en tu Escritorio.">Adjunto antiguo: ${sanitize(attachment.fileName || 'documento.pdf')} (en la carpeta del Escritorio)</span>`;
+    }
+    return `<span class="small doc-legacy">Adjunto antiguo: ${sanitize(attachment.fileName || 'documento.pdf')}</span>
+      <button type="button" class="btn btn-soft btn-xs" ${viewAttrs}>Ver</button>
+      <button type="button" class="btn btn-soft btn-xs" ${downloadAttrs}>Descargar</button>`;
+  }
+
+  async function copyDocFileName(button) {
+    const name = String(button?.dataset?.name || '');
+    if (!name) return;
+    try {
+      await navigator.clipboard.writeText(name);
+    } catch (_) {
+      const area = document.createElement('textarea');
+      area.value = name;
+      document.body.appendChild(area);
+      area.select();
+      try { document.execCommand('copy'); } catch (__) {}
+      area.remove();
+    }
+    const previous = button.textContent;
+    button.textContent = 'Copiado ✓';
+    window.setTimeout(() => { if (button.isConnected) button.textContent = previous; }, 1400);
   }
 
   const DESIRED_CATEGORY_SUGGESTIONS = [
@@ -500,6 +620,8 @@ Objetivo
       ivaIncluded: overrides.category === FINANCE_ADJUST_CATEGORY ? false : Boolean(overrides.ivaIncluded),
       bankBalance: Number(overrides.bankBalance || 0) || 0,
       savingsEndDate: String(overrides.savingsEndDate || ''),
+      docType: normalizeDocType(overrides.docType),
+      docFolio: String(overrides.docFolio || '').trim(),
       attachments: normalizeAttachments(overrides.attachments || []),
       pdfDataUrl: String(overrides.pdfDataUrl || ''),
       pdfName: String(overrides.pdfName || ''),
@@ -1266,10 +1388,10 @@ Objetivo
     const abonoPrice = Math.round(totalPrice * 0.5);
 
     if (otInfoBox) {
-      const hasInvoice = Boolean(getPrimaryAttachment(order, legacyOrderInvoiceAttachment));
+      const hasInvoice = orderHasDocument(order);
       const invoiceStatus = hasInvoice
-        ? `<span style="color:#16a34a;font-size:11px;font-weight:600;">✓ Boleta/factura adjunta</span>`
-        : `<span style="color:#dc2626;font-size:11px;font-weight:600;">⚠ ¡Sin boleta/factura adjunta!</span>`;
+        ? `<span style="color:#16a34a;font-size:11px;font-weight:600;">✓ Boleta/factura registrada</span>`
+        : `<span style="color:#dc2626;font-size:11px;font-weight:600;">⚠ ¡Sin boleta/factura registrada!</span>`;
       otInfoBox.innerHTML = `<span style="font-size:11px;color:var(--muted);">Total: <strong style="color:var(--brand)">${formatCurrency(totalPrice)}</strong> &nbsp;·&nbsp; Abono 50%: <strong style="color:var(--brand)">${formatCurrency(abonoPrice)}</strong></span> &nbsp;·&nbsp; ${invoiceStatus}`;
     }
 
@@ -1281,6 +1403,58 @@ Objetivo
       const hasAbono = String(titleInput?.value || '').toLowerCase().includes('abono');
       titleActions.innerHTML = `<button type="button" class="btn btn-soft btn-xs" data-action="toggle-finance-abono">${hasAbono ? '− Quitar "Abono"' : '+ Agregar "Abono"'}</button>`;
     }
+  }
+
+  // Documento del movimiento (cualquier categoría): tipo + folio. El archivo se guarda en el
+  // computador con el nombre sugerido; la app no lo almacena. Se repinta en su lugar.
+  function readFinanceFormForDoc() {
+    const draft = state.ui.financeDraft || {};
+    const value = (id, fallback) => {
+      const el = document.getElementById(id);
+      return el ? String(el.value || '') : String(fallback || '');
+    };
+    return {
+      date: value('fin-date', draft.date),
+      category: value('fin-category', draft.category),
+      title: value('fin-title', draft.title).trim(),
+      docType: value('fin-doc-type', draft.docType),
+      docFolio: value('fin-doc-folio', draft.docFolio).trim()
+    };
+  }
+
+  function renderFinanceDocZone(draft) {
+    const attachment = getPrimaryAttachment(draft, legacyFinanceAttachment);
+    return `<div class="fin-context-field fin-doc-field">
+        <div class="fin-doc-row">
+          <div>
+            <label for="fin-doc-type">Documento</label>
+            <select id="fin-doc-type">${renderDocTypeOptions(draft?.docType)}</select>
+          </div>
+          <div>
+            <label for="fin-doc-folio">Folio / N°</label>
+            <input type="text" id="fin-doc-folio" maxlength="30" value="${sanitize(draft?.docFolio || '')}" placeholder="Ej: 1234" />
+          </div>
+        </div>
+        <div id="fin-doc-hint">${normalizeDocType(draft?.docType) ? renderDocFileHint(getFinanceDocFile({ ...draft, ...readFinanceFormForDoc() })) : ''}</div>
+        ${attachment ? `<div class="fin-doc-actions">${renderLegacyAttachmentLinks(attachment, 'data-action="view-herramienta-pdf"', 'data-action="download-herramienta-pdf"')}
+          <button type="button" class="btn btn-soft btn-xs danger" data-action="clear-herramienta-pdf" title="Quitar el adjunto antiguo">✕</button></div>` : ''}
+      </div>`;
+  }
+
+  function refreshFinanceDocHint() {
+    const hint = document.getElementById('fin-doc-hint');
+    if (!hint) return;
+    const form = readFinanceFormForDoc();
+    state.ui.financeDraft = state.ui.financeDraft || {};
+    state.ui.financeDraft.docType = normalizeDocType(form.docType);
+    state.ui.financeDraft.docFolio = form.docFolio;
+    hint.innerHTML = state.ui.financeDraft.docType ? renderDocFileHint(getFinanceDocFile(form)) : '';
+  }
+
+  function refreshFinanceDocZone() {
+    const zone = document.getElementById('fin-doc-zone');
+    if (zone) zone.innerHTML = renderFinanceDocZone(state.ui.financeDraft || {});
+    else render();
   }
 
   function handleFinanceCategoryChange(category) {
@@ -1421,16 +1595,7 @@ Objetivo
           <div id="fin-sueldo-info" style="align-self:flex-end;"></div>
         </div>`;
     } else if (category === 'Herramientas') {
-      contextZone.innerHTML = `
-        <div class="fin-context-field">
-          <div style="align-self:flex-end;">
-            <label>Documento de compra (PDF)</label>
-            <div style="display:flex;align-items:center;gap:8px;margin-top:4px;">
-              <input type="file" id="fin-herramienta-pdf" accept="application/pdf" style="display:none;" />
-              <button type="button" class="btn btn-soft btn-xs" data-action="pick-herramienta-pdf">+ Subir boleta/factura</button>
-            </div>
-          </div>
-        </div>`;
+      contextZone.innerHTML = '';
     } else if (category === 'Ingreso de Capital') {
       contextZone.innerHTML = '';
     } else if (category === 'Ahorros (DAP)') {
@@ -3261,7 +3426,6 @@ Objetivo
     refs.attendanceImportInput = document.getElementById('attendance-import-input');
     refs.financeImportInput = document.getElementById('finance-import-input');
     refs.allBasesImportInput = document.getElementById('all-bases-import-input');
-    refs.recoverAttachmentsInput = document.getElementById('recover-attachments-input');
     refs.notesModal = document.getElementById('notes-modal');
     refs.notesInput = document.getElementById('notes-general-input');
     refs.notesPanelCard = document.getElementById('notes-panel-card');
@@ -3709,13 +3873,6 @@ Objetivo
         render();
       }
 
-      if (action === 'pick-expense-pdf') {
-        const entryId = actionBtn.dataset.entryId;
-        if (!entryId) return;
-        const input = document.getElementById(`expense-pdf-input-${entryId}`);
-        if (input && !input.disabled) input.click();
-      }
-
       if (action === 'download-expense-pdf') {
         const draft = state.ui.expenseDraft || null;
         const entryId = actionBtn.dataset.entryId || '';
@@ -3724,7 +3881,7 @@ Objetivo
         if (!attachment) return;
         const attachmentDataUrl = await resolveAttachmentDataUrl(attachment);
         if (!attachmentDataUrl) {
-          window.alert('No se pudo leer el documento adjunto.');
+          alertMissingAttachment(attachment);
           return;
         }
         const blob = dataUrlToBlobSafe(attachmentDataUrl);
@@ -3740,7 +3897,7 @@ Objetivo
         if (!attachment) return;
         const attachmentDataUrl = await resolveAttachmentDataUrl(attachment);
         if (!attachmentDataUrl) {
-          window.alert('No se pudo abrir el documento adjunto.');
+          alertMissingAttachment(attachment);
           return;
         }
         state.ui.inlinePdfViewer = {
@@ -3765,9 +3922,8 @@ Objetivo
         render();
       }
 
-      if (action === 'pick-herramienta-pdf') {
-        const input = document.getElementById('fin-herramienta-pdf');
-        if (input) input.click();
+      if (action === 'copy-doc-file-name') {
+        copyDocFileName(actionBtn);
         return;
       }
 
@@ -3778,7 +3934,7 @@ Objetivo
         state.ui.financeDraft.pdfName = '';
         state.ui.financeDraft.pdfMimeType = '';
         state.ui.financeDraft.pdfSizeKb = 0;
-        render();
+        refreshFinanceDocZone();
         return;
       }
 
@@ -3788,7 +3944,7 @@ Objetivo
         if (!attachment) return;
         const attachmentDataUrl = await resolveAttachmentDataUrl(attachment);
         if (!attachmentDataUrl) {
-          window.alert('No se pudo leer el documento adjunto.');
+          alertMissingAttachment(attachment);
           return;
         }
         const blob = dataUrlToBlobSafe(attachmentDataUrl);
@@ -3802,7 +3958,7 @@ Objetivo
         if (!attachment) return;
         const attachmentDataUrl = await resolveAttachmentDataUrl(attachment);
         if (!attachmentDataUrl) {
-          window.alert('No se pudo abrir el documento adjunto.');
+          alertMissingAttachment(attachment);
           return;
         }
         state.ui.inlinePdfViewer = {
@@ -3822,7 +3978,7 @@ Objetivo
         if (!attachment) return;
         const attachmentDataUrl = await resolveAttachmentDataUrl(attachment);
         if (!attachmentDataUrl) {
-          window.alert('No se pudo abrir el documento adjunto.');
+          alertMissingAttachment(attachment);
           return;
         }
         state.ui.inlinePdfViewer = {
@@ -3842,7 +3998,7 @@ Objetivo
         if (!attachment) return;
         const attachmentDataUrl = await resolveAttachmentDataUrl(attachment);
         if (!attachmentDataUrl) {
-          window.alert('No se pudo leer el documento adjunto.');
+          alertMissingAttachment(attachment);
           return;
         }
         const blob = dataUrlToBlobSafe(attachmentDataUrl);
@@ -4150,6 +4306,30 @@ Objetivo
         render();
       }
 
+      if (action === 'set-contact-filter') {
+        state.ui.contactFilter = actionBtn.dataset.filter || '';
+        render();
+        return;
+      }
+
+      if (action === 'guess-contact-sources') {
+        const targets = state.contacts
+          .map((item) => ({ item, guess: item.source ? '' : guessContactSourceFromComments(item.comments) }))
+          .filter((entry) => entry.guess);
+        if (!targets.length) return;
+        const summary = CONTACT_SOURCES
+          .map((src) => ({ src, count: targets.filter((entry) => entry.guess === src.key).length }))
+          .filter((entry) => entry.count)
+          .map((entry) => `${entry.src.label}: ${entry.count}`)
+          .join(' · ');
+        if (!confirmSafe(`Asignar el origen a ${targets.length} cliente${targets.length === 1 ? '' : 's'} según lo que dicen sus comentarios (${summary})? Los comentarios no se borran y puedes deshacerlo.`)) return;
+        targets.forEach(({ item, guess }) => { item.source = guess; });
+        stampBaseUpdate('contacts', { silent: true });
+        logActivity(`Origen asignado desde comentarios: ${targets.length} cliente${targets.length === 1 ? '' : 's'}`);
+        render();
+        return;
+      }
+
       if (action === 'toggle-contact-friend') {
         const current = state.contacts.find((item) => item.id === actionBtn.dataset.id);
         if (current) {
@@ -4209,14 +4389,6 @@ Objetivo
         return;
       }
 
-      if (action === 'pick-order-invoice-pdf') {
-        const orderId = actionBtn.dataset.orderId || '';
-        if (!orderId) return;
-        const input = document.getElementById(`order-invoice-input-${orderId}`);
-        if (input) input.click();
-        return;
-      }
-
       if (action === 'download-order-invoice-pdf') {
         const orderId = actionBtn.dataset.orderId || '';
         const order = findOrderById(orderId);
@@ -4224,7 +4396,7 @@ Objetivo
         if (!attachment) return;
         const attachmentDataUrl = await resolveAttachmentDataUrl(attachment);
         if (!attachmentDataUrl) {
-          window.alert('No se pudo leer la boleta/factura adjunta.');
+          alertMissingAttachment(attachment);
           return;
         }
         const blob = dataUrlToBlobSafe(attachmentDataUrl);
@@ -4239,7 +4411,7 @@ Objetivo
         if (!attachment) return;
         const attachmentDataUrl = await resolveAttachmentDataUrl(attachment);
         if (!attachmentDataUrl) {
-          window.alert('No se pudo abrir la boleta/factura adjunta.');
+          alertMissingAttachment(attachment);
           return;
         }
         state.ui.inlinePdfViewer = {
@@ -4817,10 +4989,6 @@ Objetivo
         refs.allBasesImportInput?.click();
       }
 
-      if (action === 'recover-desktop-attachments') {
-        refs.recoverAttachmentsInput?.click();
-      }
-
       if (action === 'delete-base-entry') {
         const baseKey = actionBtn.dataset.baseKey || '';
         if (!baseKey || baseKey === 'inventoryCompany') return;
@@ -5259,15 +5427,15 @@ Objetivo
           : '';
         // Attachment for Herramientas
         const finDraftPdf = state.ui.financeDraft || {};
-        const draftAttachments = category === 'Herramientas'
-          ? getOwnerAttachments(finDraftPdf, legacyFinanceAttachment)
-          : [];
+        const draftAttachments = getOwnerAttachments(finDraftPdf, legacyFinanceAttachment);
         const income = Math.max(0, parseClpNumber(document.getElementById('fin-income')?.value || 0));
         const expense = Math.max(0, parseClpNumber(document.getElementById('fin-expense')?.value || 0));
         const title = String(document.getElementById('fin-title')?.value || '').trim();
         const detail = String(document.getElementById('fin-detail')?.value || '').trim();
         const ivaIncluded = Boolean(document.getElementById('fin-iva-included')?.checked);
         const savingsEndDate = String(document.getElementById('fin-savings-end-date')?.value || '').trim();
+        const docType = normalizeDocType(document.getElementById('fin-doc-type')?.value);
+        const docFolio = docType ? String(document.getElementById('fin-doc-folio')?.value || '').trim() : '';
 
         if (!date) {
           window.alert('Ingresa la fecha del movimiento.');
@@ -5300,13 +5468,13 @@ Objetivo
           if (editIdx >= 0) {
             const existingEntry = state.finance.entries[editIdx];
             const existingAttachments = getOwnerAttachments(existingEntry, legacyFinanceAttachment);
-            const resolvedAttachments = category === 'Herramientas'
-              ? (draftAttachments.length ? draftAttachments : existingAttachments)
-              : [];
+            // Lo que muestra el formulario manda: si se quitó el archivo, el borrador queda sin adjuntos.
+            const resolvedAttachments = state.ui.financeDraft ? draftAttachments : existingAttachments;
             state.finance.entries[editIdx] = createFinanceEntry({
               ...existingEntry,
               date, category, orderId: resolvedOrderId, orderRef, gastoType: resolvedGastoType, expenseCardId, employeeId, employeeRef,
               title: resolvedTitle, detail, income, expense, ivaIncluded, savingsEndDate,
+              docType, docFolio,
               attachments: resolvedAttachments,
               pdfDataUrl: '',
               pdfName: '',
@@ -5332,6 +5500,8 @@ Objetivo
             expense,
             ivaIncluded,
             savingsEndDate,
+            docType,
+            docFolio,
             attachments: draftAttachments,
             pdfDataUrl: '',
             pdfName: '',
@@ -6033,14 +6203,6 @@ Objetivo
       event.target.value = '';
     });
 
-    refs.recoverAttachmentsInput?.addEventListener('change', async (event) => {
-      const files = Array.from(event.target.files || []);
-      if (files.length) {
-        await recoverDesktopAttachments(files);
-      }
-      event.target.value = '';
-    });
-
     document.addEventListener('change', async (event) => {
       const target = event.target;
       if (!target?.dataset?.orderPhoto) return;
@@ -6076,56 +6238,6 @@ Objetivo
       if (!card || event.target !== card || (event.key !== 'Enter' && event.key !== ' ')) return;
       event.preventDefault();
       card.click();
-    });
-
-    document.addEventListener('change', async (event) => {
-      const target = event.target;
-      if (!target?.dataset?.orderInvoicePdf) return;
-      const file = target.files?.[0];
-      const orderId = target.dataset.orderId || '';
-      if (!file || !orderId) return;
-
-      if (!isPdfFile(file)) {
-        window.alert('Solo se permiten archivos PDF para boleta/factura.');
-        target.value = '';
-        return;
-      }
-
-      const maxSizeBytes = 10 * 1024 * 1024;
-      if (file.size > maxSizeBytes) {
-        window.alert('El PDF supera el límite de 10 MB.');
-        target.value = '';
-        return;
-      }
-
-      try {
-        const attachment = await storeAttachmentFromFile(file, 'order-invoice');
-        const order = (state.orders || []).find((item) => item.id === orderId);
-        if (!order) return;
-        const previousAttachment = getPrimaryAttachment(order, legacyOrderInvoiceAttachment);
-        if (previousAttachment) {
-        }
-
-        order.attachments = [attachment];
-        order.invoicePdfDataUrl = '';
-        order.invoicePdfName = '';
-        order.invoicePdfMimeType = '';
-        order.invoicePdfSizeKb = 0;
-        if (order.quote) {
-          order.quote.attachments = [attachment];
-          order.quote.invoicePdfDataUrl = '';
-          order.quote.invoicePdfName = '';
-          order.quote.invoicePdfMimeType = '';
-          order.quote.invoicePdfSizeKb = 0;
-        }
-        stampBaseUpdate('orders');
-        render();
-      } catch (error) {
-        console.error(error);
-        window.alert('No se pudo cargar la boleta/factura en PDF.');
-      } finally {
-        target.value = '';
-      }
     });
 
     document.addEventListener('keydown', (event) => {
@@ -6277,37 +6389,6 @@ Objetivo
         return;
       }
 
-      if (target.dataset.expenseEntryPdf === 'true') {
-        handleExpensePdfFile(target.files?.[0], target.dataset.entryId || '').finally(() => {
-          target.value = '';
-        });
-        return;
-      }
-
-      if (target.id === 'fin-herramienta-pdf') {
-        const file = target.files?.[0];
-        if (!file) return;
-        if (!isPdfFile(file)) { window.alert('Solo se permiten archivos PDF.'); target.value = ''; return; }
-        if (file.size > 10 * 1024 * 1024) { window.alert('El PDF supera el límite de 10 MB.'); target.value = ''; return; }
-        storeAttachmentFromFile(file, 'finance-herramienta').then(async (attachment) => {
-          const previousAttachment = getPrimaryAttachment(state.ui.financeDraft, legacyFinanceAttachment);
-          if (previousAttachment) {
-          }
-          state.ui.financeDraft = state.ui.financeDraft || {};
-          state.ui.financeDraft.attachments = [attachment];
-          state.ui.financeDraft.pdfDataUrl = '';
-          state.ui.financeDraft.pdfName = '';
-          state.ui.financeDraft.pdfMimeType = '';
-          state.ui.financeDraft.pdfSizeKb = 0;
-          render();
-        }).catch((error) => {
-          console.error(error);
-          window.alert('No se pudo cargar el PDF seleccionado.');
-        }).finally(() => {
-          target.value = '';
-        });
-        return;
-      }
 
       if (target.dataset.expenseDraft) {
         state.ui.expenseDraft = state.ui.expenseDraft || createExpenseCard({ period: 'mensual' });
@@ -6351,6 +6432,23 @@ Objetivo
         return;
       }
 
+      // Referencia del documento de la OT (tipo + folio), editada en la ficha.
+      if (target.dataset.orderDocField) {
+        const order = findOrderById(target.dataset.orderId || '');
+        if (!order) return;
+        const field = target.dataset.orderDocField;
+        if (field === 'docType') {
+          order.docType = normalizeDocType(target.value);
+          if (!order.docType) order.docFolio = '';
+        } else if (field === 'docFolio') {
+          order.docFolio = String(target.value || '').trim();
+        }
+        stampBaseUpdate('orders', { silent: true });
+        logActivity(`Documento de ${order.orderNumber}: ${getDocLabel(order) || 'sin documento'}`);
+        render();
+        return;
+      }
+
       if (target.dataset.expenseEntryField) {
         const draft = state.ui.expenseDraft;
         const entryId = target.dataset.entryId;
@@ -6363,6 +6461,8 @@ Objetivo
             [field]: field === 'amount' ? (Number(parseValue(target)) || 0) : parseValue(target)
           };
         });
+        // En el celular el documento se edita en un modal: se repinta para mostrar el nombre sugerido.
+        if (field === 'docType' && target.closest('#picker-modal')) openExpenseFileMenu(entryId);
         scheduleSafeRender();
         return;
       }
@@ -6623,6 +6723,9 @@ Objetivo
     });
 
     document.addEventListener('input', (event) => {
+      if (['fin-date', 'fin-title', 'fin-category', 'fin-doc-type', 'fin-doc-folio'].includes(event.target?.id)) {
+        refreshFinanceDocHint();
+      }
       if (event.target?.dataset?.docsCalc) {
         updateDocsCalculator();
         return;
@@ -6745,6 +6848,29 @@ Objetivo
     renderInlinePdfViewerModal();
   }
 
+  // El visor usa una URL blob: los data: URL largos fallan en Chrome (página bloqueada o en blanco)
+  // y en Safari/iPhone. La URL se libera al cerrar o al abrir otro documento.
+  let inlineViewerObjectUrl = '';
+  let inlineViewerSource = '';
+
+  function getInlineViewerObjectUrl(viewer) {
+    if (inlineViewerSource === viewer.dataUrl && inlineViewerObjectUrl) return inlineViewerObjectUrl;
+    if (inlineViewerObjectUrl) URL.revokeObjectURL(inlineViewerObjectUrl);
+    inlineViewerObjectUrl = '';
+    inlineViewerSource = viewer.dataUrl;
+    try {
+      let blob = dataUrlToBlobSafe(viewer.dataUrl);
+      // Archivos subidos sin tipo (application/octet-stream) se descargarían en vez de mostrarse.
+      if (/\.pdf$/i.test(viewer.fileName || '') && blob.type !== 'application/pdf') {
+        blob = new Blob([blob], { type: 'application/pdf' });
+      }
+      inlineViewerObjectUrl = URL.createObjectURL(blob);
+    } catch (error) {
+      console.error('No se pudo preparar el documento para verlo.', error);
+    }
+    return inlineViewerObjectUrl;
+  }
+
   function renderInlinePdfViewerModal() {
     const rootId = 'inline-pdf-viewer-root';
     let root = document.getElementById(rootId);
@@ -6757,26 +6883,37 @@ Objetivo
     const viewer = state.ui.inlinePdfViewer;
     if (!viewer?.dataUrl) {
       root.innerHTML = '';
+      if (inlineViewerObjectUrl) URL.revokeObjectURL(inlineViewerObjectUrl);
+      inlineViewerObjectUrl = '';
+      inlineViewerSource = '';
       return;
     }
 
+    const objectUrl = getInlineViewerObjectUrl(viewer);
+    const isImage = /^data:image\//i.test(viewer.dataUrl);
+    const body = !objectUrl
+      ? '<p class="empty-state">El archivo está dañado y no se puede mostrar. Prueba con «Descargar» o vuelve a subirlo.</p>'
+      : isImage
+        ? `<img class="pdf-viewer-image" src="${objectUrl}" alt="${sanitize(viewer.fileName || 'Documento')}" />`
+        : `<iframe class="pdf-viewer-frame" src="${objectUrl}" title="Documento PDF" loading="eager"></iframe>`;
+
     root.innerHTML = `
-      <div class="notes-modal pdf-viewer-modal" role="dialog" aria-modal="true" aria-label="Visor PDF">
+      <div class="notes-modal pdf-viewer-modal" role="dialog" aria-modal="true" aria-label="Visor de documentos">
         <div class="notes-modal-backdrop" data-action="close-inline-pdf-viewer"></div>
         <div class="notes-modal-card pdf-viewer-card">
           <div class="section-title">
             <div>
-              <h3>Visor PDF interno</h3>
+              <h3>Documento adjunto</h3>
               <p class="subtitle">${sanitize(viewer.fileName || 'Documento PDF')}</p>
             </div>
             <div class="inline-actions">
-              <button class="btn btn-soft" data-action="download-inline-pdf-viewer">Descargar PDF</button>
+              ${objectUrl ? `<a class="btn btn-soft" href="${objectUrl}" target="_blank" rel="noopener">Abrir en pestaña nueva</a>` : ''}
+              <button class="btn btn-soft" data-action="download-inline-pdf-viewer">Descargar</button>
               <button class="btn btn-primary" data-action="close-inline-pdf-viewer">Cerrar</button>
             </div>
           </div>
-          <div class="pdf-viewer-frame-wrap">
-            <iframe class="pdf-viewer-frame" src="${viewer.dataUrl}" title="Documento PDF" loading="eager"></iframe>
-          </div>
+          <div class="pdf-viewer-frame-wrap">${body}</div>
+          <p class="help">Si el documento no se ve aquí (pasa en algunos celulares), usa «Abrir en pestaña nueva».</p>
         </div>
       </div>
     `;
@@ -7374,48 +7511,6 @@ Objetivo
     render();
   }
 
-  async function handleExpensePdfFile(file, entryId) {
-    if (!file || !entryId || !state.ui.expenseDraft) return;
-
-    if (!isPdfFile(file)) {
-      window.alert('Solo se permiten archivos PDF en este módulo.');
-      render();
-      return;
-    }
-
-    const maxSizeBytes = 10 * 1024 * 1024;
-    if (file.size > maxSizeBytes) {
-      window.alert('El PDF supera el límite de 10 MB.');
-      render();
-      return;
-    }
-
-    try {
-      const previousEntry = (state.ui.expenseDraft.entries || []).find((entry) => entry.id === entryId);
-      const previousAttachment = getPrimaryAttachment(previousEntry, legacyExpenseAttachment);
-      if (previousAttachment) {
-      }
-
-      const attachment = await storeAttachmentFromFile(file, 'expense-entry');
-      state.ui.expenseDraft.entries = (state.ui.expenseDraft.entries || []).map((entry) => (
-        entry.id === entryId
-          ? {
-            ...entry,
-            attachments: [attachment],
-            pdfDataUrl: '',
-            pdfName: '',
-            pdfMimeType: '',
-            pdfSizeKb: 0
-          }
-          : entry
-      ));
-      render();
-    } catch (error) {
-      console.error(error);
-      window.alert('No se pudo cargar el PDF seleccionado.');
-    }
-  }
-
   function exportExpensesBase() {
     const payload = {
       app: 'AndiApp',
@@ -7658,7 +7753,8 @@ Objetivo
       facebook: String(draft.facebook || '').trim(),
       website: String(draft.website || '').trim(),
       comments: String(draft.comments || '').trim(),
-      isFriend: draft.isFriend === true || draft.isFriend === 'true'
+      isFriend: draft.isFriend === true || draft.isFriend === 'true',
+      source: normalizeContactSource(draft.source)
     };
 
     if (!payload.name) {
@@ -7801,6 +7897,8 @@ Objetivo
       const existing = state.orders[existingIndex];
       const existingAttachments = getOwnerAttachments(existing, legacyOrderInvoiceAttachment);
       record.attachments = record.attachments.length ? record.attachments : existingAttachments;
+      record.docType = normalizeDocType(existing.docType);
+      record.docFolio = String(existing.docFolio || '');
       // OT antigua recalculada con la regla nueva: se guarda el cálculo original para poder volver.
       if (existing.originalQuoteSummary) {
         record.originalQuote = existing.originalQuote;
@@ -7866,6 +7964,8 @@ Objetivo
             isPrototype: Boolean(entry.order.isPrototype || entry.order.status === 'Prototipo'),
             savedAt: new Date().toISOString(),
             attachments: normalizeAttachments(entry.order.attachments || []),
+            docType: normalizeDocType(entry.order.docType || entry.docType),
+            docFolio: String(entry.order.docFolio || entry.docFolio || ''),
             invoicePdfDataUrl: entry.order.invoicePdfDataUrl || '',
             invoicePdfName: entry.order.invoicePdfName || '',
             invoicePdfMimeType: entry.order.invoicePdfMimeType || '',
@@ -8938,6 +9038,8 @@ Objetivo
         isPrototype: Boolean(record.isPrototype || record.quote?.isPrototype),
         savedAt: record.savedAt || new Date().toISOString(),
         attachments: getOwnerAttachments(record, legacyOrderInvoiceAttachment),
+        docType: normalizeDocType(record.docType),
+        docFolio: String(record.docFolio || ''),
         invoicePdfDataUrl: record.invoicePdfDataUrl || record.quote?.invoicePdfDataUrl || '',
         invoicePdfName: record.invoicePdfName || record.quote?.invoicePdfName || '',
         invoicePdfMimeType: record.invoicePdfMimeType || record.quote?.invoicePdfMimeType || '',
@@ -8994,6 +9096,8 @@ Objetivo
             isPrototype: Boolean(record.isPrototype || record.quote?.isPrototype),
             savedAt: record.savedAt || exportedAt,
             attachments: getOwnerAttachments(record, legacyOrderInvoiceAttachment),
+            docType: record.docType || '',
+            docFolio: record.docFolio || '',
             invoicePdfDataUrl: record.invoicePdfDataUrl || record.quote?.invoicePdfDataUrl || '',
             invoicePdfName: record.invoicePdfName || record.quote?.invoicePdfName || '',
             invoicePdfMimeType: record.invoicePdfMimeType || record.quote?.invoicePdfMimeType || '',
@@ -9137,6 +9241,8 @@ Objetivo
               isPrototype: Boolean(record.isPrototype || record.quote?.isPrototype),
               savedAt: record.savedAt || exportedAt,
               attachments: getOwnerAttachments(record, legacyOrderInvoiceAttachment),
+              docType: record.docType || '',
+              docFolio: record.docFolio || '',
               invoicePdfDataUrl: record.invoicePdfDataUrl || record.quote?.invoicePdfDataUrl || '',
               invoicePdfName: record.invoicePdfName || record.quote?.invoicePdfName || '',
               invoicePdfMimeType: record.invoicePdfMimeType || record.quote?.invoicePdfMimeType || '',
@@ -9262,38 +9368,6 @@ Objetivo
       console.warn('No se pudo normalizar la base completa importada.', error);
     }
     return true;
-  }
-
-  // Reconecta adjuntos de la app de escritorio (storagePath) con los archivos originales
-  // elegidos por el usuario y los incrusta como dataUrl.
-  async function recoverDesktopAttachments(files) {
-    const byName = new Map(files.map((file) => [file.name, file]));
-    const pending = [];
-    const walk = (node) => {
-      if (Array.isArray(node)) { node.forEach(walk); return; }
-      if (!node || typeof node !== 'object') return;
-      if (typeof node.storagePath === 'string' && node.storagePath && !node.dataUrl) pending.push(node);
-      Object.values(node).forEach(walk);
-    };
-    FULL_DB_BRANCHES.forEach((key) => walk(state[key]));
-
-    const cache = new Map();
-    let recovered = 0;
-    let missing = 0;
-    for (const attachment of pending) {
-      const baseName = attachment.storagePath.split('/').pop();
-      const file = byName.get(baseName);
-      if (!file) { missing += 1; continue; }
-      if (!cache.has(baseName)) cache.set(baseName, await readFileAsDataUrl(file));
-      attachment.dataUrl = cache.get(baseName);
-      attachment.storagePath = '';
-      recovered += 1;
-    }
-    if (recovered) {
-      window.ERMStorage.save(state);
-      render();
-    }
-    window.alert(`Adjuntos recuperados: ${recovered}. Sin archivo correspondiente: ${missing}.`);
   }
 
   async function importScenarioFromFile(file) {
@@ -9489,7 +9563,8 @@ Objetivo
           facebook: String(item.facebook || '').trim(),
           website: String(item.website || '').trim(),
           comments: String(item.comments || '').trim(),
-          isFriend: Boolean(item.isFriend)
+          isFriend: Boolean(item.isFriend),
+          source: normalizeContactSource(item.source)
         })).filter((item) => item.name);
         contactsUpdated = true;
       }
@@ -9687,7 +9762,8 @@ Objetivo
           facebook: String(raw.facebook || '').trim(),
           website: String(raw.website || '').trim(),
           comments: String(raw.comments || '').trim(),
-          isFriend: Boolean(raw.isFriend)
+          isFriend: Boolean(raw.isFriend),
+          source: normalizeContactSource(raw.source)
         };
 
         const existingIndex = (state.contacts || []).findIndex((item) =>
@@ -10868,7 +10944,7 @@ Objetivo
     const status = order?.status || 'Prospecto';
     const deliveryState = order?.deliveryState || order?.quote?.deliveryState || 'Abierta';
     const delivered = isDeliveryCompleted(deliveryState) || String(status).startsWith('Entregado');
-    const hasInvoice = Boolean(getPrimaryAttachment(order, legacyOrderInvoiceAttachment));
+    const hasInvoice = orderHasDocument(order);
     const missing = Math.max(0, gross - cobrado);
     const base = { gross, cobrado, entries, missing, financeGap: 0 };
     if (isPrototypeOrder(order)) return { ...base, kind: 'prototype', counts: false, paid: false, pending: 0 };
@@ -10972,30 +11048,17 @@ Objetivo
 
   function renderOrderInvoiceActions(order) {
     const invoiceAttachment = getPrimaryAttachment(order, legacyOrderInvoiceAttachment);
-    const hasPdf = Boolean(invoiceAttachment);
     const orderId = order?.id || '';
-    const inputId = `order-invoice-input-${orderId}`;
-    const fileLabel = invoiceAttachment
-      ? `${sanitize(invoiceAttachment.fileName)} (${Number(invoiceAttachment.sizeKb || 0)} KB)`
-      : 'Sin PDF';
-
+    const docType = normalizeDocType(order?.docType);
     return `
-      <div class="ot-invoice-block">
-        <div class="small ot-invoice-title">Boleta/Factura PDF</div>
-        <div class="ot-invoice-actions">
-          <button class="btn btn-soft btn-icon" data-action="pick-order-invoice-pdf" data-order-id="${orderId}" title="Subir boleta/factura PDF" aria-label="Subir boleta/factura PDF">${iconSvg('upload')}</button>
-          <input id="${inputId}" class="expense-file-hidden-input" type="file" accept="application/pdf,.pdf" data-order-invoice-pdf="true" data-order-id="${orderId}" />
-          ${hasPdf
-    ? `<button class="btn btn-soft btn-icon" data-action="view-order-invoice-pdf" data-order-id="${orderId}" title="Ver PDF" aria-label="Ver PDF">${iconSvg('eye')}</button>`
-    : `<span class="expense-file-icon is-disabled" title="Sin PDF" aria-disabled="true">${iconSvg('eyeClosed')}</span>`}
-          ${hasPdf
-    ? `<button class="btn btn-soft btn-icon" data-action="download-order-invoice-pdf" data-order-id="${orderId}" title="Descargar PDF" aria-label="Descargar PDF">${iconSvg('download')}</button>`
-    : `<span class="expense-file-icon download is-disabled" title="Sin PDF" aria-disabled="true">${iconSvg('download')}</span>`}
-          ${hasPdf
-    ? `<button class="btn btn-soft btn-icon" data-action="clear-order-invoice-pdf" data-order-id="${orderId}" title="Quitar PDF" aria-label="Quitar PDF">${iconSvg('close')}</button>`
-    : `<span class="expense-file-icon clear is-disabled" title="Sin PDF" aria-disabled="true">${iconSvg('close')}</span>`}
+      <div class="ot-invoice-block doc-ref-block">
+        <div class="small ot-invoice-title">Boleta / factura</div>
+        <div class="doc-ref-row">
+          <select data-order-doc-field="docType" data-order-id="${orderId}" aria-label="Tipo de documento">${renderDocTypeOptions(docType)}</select>
+          <input type="text" data-order-doc-field="docFolio" data-order-id="${orderId}" maxlength="30" value="${sanitize(order?.docFolio || '')}" placeholder="Folio" aria-label="Folio" ${docType ? '' : 'disabled'} />
         </div>
-        <div class="small expense-file-name ot-invoice-file-name">${fileLabel}</div>
+        ${docType ? renderDocFileHint(getOrderDocFile(order)) : ''}
+        ${invoiceAttachment ? `<div class="doc-ref-legacy">${renderLegacyAttachmentLinks(invoiceAttachment, `data-action="view-order-invoice-pdf" data-order-id="${orderId}"`, `data-action="download-order-invoice-pdf" data-order-id="${orderId}"`)}</div>` : ''}
       </div>
     `;
   }
@@ -12143,6 +12206,61 @@ Objetivo
     };
   }
 
+  // Origen del contacto (por dónde llegó el cliente). '' = sin asignar.
+  const CONTACT_SOURCES = [
+    { key: 'marketplace', label: 'Marketplace', pattern: /market\s*place/i },
+    { key: 'instagram', label: 'Instagram', pattern: /instagram|\binsta\b|\big\b/i },
+    { key: 'whatsapp', label: 'WhatsApp', pattern: /whats\s*app|\bwsp\b|\bwasap\b/i },
+    { key: 'correo', label: 'Correo', pattern: /correo|e-?mail|\bmail\b/i }
+  ];
+  const CONTACT_FILTERS = [
+    { key: 'friend', label: 'Clientes amigos', className: 'is-friend', test: (item) => item.isFriend },
+    { key: 'not-friend', label: 'Clientes no amigos', className: 'is-not-friend', test: (item) => !item.isFriend },
+    ...CONTACT_SOURCES.map((src) => ({ key: src.key, label: src.label, className: `is-src-${src.key}`, test: (item) => item.source === src.key })),
+    { key: 'no-source', label: 'Sin origen', className: 'is-no-source', test: (item) => !item.source }
+  ];
+
+  function normalizeContactSource(value) {
+    const key = String(value || '').trim().toLowerCase();
+    return CONTACT_SOURCES.some((src) => src.key === key) ? key : '';
+  }
+
+  function getContactSourceLabel(value) {
+    return CONTACT_SOURCES.find((src) => src.key === value)?.label || '';
+  }
+
+  // Sugerencia a partir de los comentarios: solo si menciona exactamente un origen.
+  function guessContactSourceFromComments(comments) {
+    const hits = CONTACT_SOURCES.filter((src) => src.pattern.test(String(comments || '')));
+    return hits.length === 1 ? hits[0].key : '';
+  }
+
+  function renderContactSourcePill(item) {
+    const label = getContactSourceLabel(item.source);
+    return label ? `<span class="contact-source-pill is-src-${item.source}">${label}</span>` : '';
+  }
+
+  function getFilteredContacts() {
+    const filter = CONTACT_FILTERS.find((item) => item.key === state.ui.contactFilter);
+    const list = filter ? state.contacts.filter(filter.test) : [...state.contacts];
+    return list.sort((a, b) => (Number(a.clientNumber) || 0) - (Number(b.clientNumber) || 0));
+  }
+
+  function renderContactFilterChips() {
+    const active = state.ui.contactFilter || '';
+    const all = `<button type="button" class="ot-chip is-all ${active ? '' : 'active'}" data-action="set-contact-filter" data-filter="" aria-pressed="${!active}"><span class="ot-chip-label">Todos</span><span class="ot-chip-count">${state.contacts.length}</span></button>`;
+    const chips = CONTACT_FILTERS.map((filter) => {
+      const count = state.contacts.filter(filter.test).length;
+      if (filter.key === 'no-source' && !count && active !== 'no-source') return '';
+      return `<button type="button" class="ot-chip ${filter.className} ${active === filter.key ? 'active' : ''}" data-action="set-contact-filter" data-filter="${filter.key}" aria-pressed="${active === filter.key}" title="Mostrar solo: ${filter.label}"><span class="ot-chip-label">${filter.label}</span><span class="ot-chip-count">${count}</span></button>`;
+    }).join('');
+    const guessable = state.contacts.filter((item) => !item.source && guessContactSourceFromComments(item.comments)).length;
+    const guessBtn = guessable
+      ? `<button type="button" class="btn btn-soft btn-xs" data-action="guess-contact-sources" title="Asigna el origen a los clientes sin origen cuyos comentarios mencionan Marketplace, Instagram, WhatsApp o Correo">Tomar origen de los comentarios (${guessable})</button>`
+      : '';
+    return `<div class="ot-toolbar contact-toolbar"><div class="ot-chips">${all}${chips}</div>${guessBtn}</div>`;
+  }
+
   function openContactDetail(contactId) {
     const item = state.contacts.find((c) => c.id === contactId);
     if (!item) return;
@@ -12152,6 +12270,7 @@ Objetivo
     const redes = [item.instagram ? `Instagram: ${sanitize(item.instagram)}` : '', item.facebook ? `Facebook: ${sanitize(item.facebook)}` : '', item.website ? `Web: ${sanitize(item.website)}` : ''].filter(Boolean).join('<br>');
     openPickerModal(`Cliente #${formatNumber(item.clientNumber)}`, `
       ${row('Nombre cliente', `${sanitize(item.name)}${item.isFriend ? ' ✦' : ''}<br><span class="small">${sanitize(item.type === 'empresa' ? (item.company || 'Empresa') : 'Persona')} · RUT: ${sanitize(item.rut || '-')}</span>`)}
+      ${row('Origen', getContactSourceLabel(item.source))}
       ${row('1er contacto', sanitize(item.firstContactDate || ''))}
       ${row('Dirección', [sanitize(item.address || ''), sanitize(item.district || '')].filter(Boolean).join('<br>'))}
       ${row('Contactos', contactos)}
@@ -12172,6 +12291,7 @@ Objetivo
       clientNumber: draft.clientNumber ?? editing.clientNumber ?? nextContactNumber,
       type: draft.type ?? editing.type ?? 'persona',
       isFriend: draft.isFriend !== undefined ? (draft.isFriend === true || draft.isFriend === 'true') : (editing.isFriend === true),
+      source: normalizeContactSource(draft.source ?? editing.source ?? ''),
       name: draft.name ?? editing.name ?? '',
       company: draft.company ?? editing.company ?? '',
       rut: draft.rut ?? editing.rut ?? '',
@@ -12186,8 +12306,8 @@ Objetivo
       comments: draft.comments ?? editing.comments ?? ''
     };
 
-    const rows = [...state.contacts]
-      .sort((a, b) => (Number(a.clientNumber) || 0) - (Number(b.clientNumber) || 0))
+    const filteredContacts = getFilteredContacts();
+    const rows = filteredContacts
       .map((item) => {
         const clientIcon = item.type === 'empresa' ? '▦' : '◈';
         const friendClass = item.isFriend ? 'is-friend' : '';
@@ -12202,6 +12322,7 @@ Objetivo
             <div class="small">${sanitize(item.type === 'empresa' ? (item.company || 'Empresa') : 'Persona')}</div>
             <div class="small">RUT: ${sanitize(item.rut || '-')}</div>
           </td>
+          <td>${renderContactSourcePill(item) || '<span class="small" style="color:var(--muted);">—</span>'}</td>
           <td>${sanitize(item.firstContactDate || '-')}</td>
           <td>
             <div class="small">${sanitize(item.address || '-')}</div>
@@ -12251,6 +12372,14 @@ Objetivo
                   <option value="false" ${!form.isFriend ? 'selected' : ''}>No</option>
                   <option value="true" ${form.isFriend ? 'selected' : ''}>Sí</option>
                 </select>
+              </div>
+              <div>
+                <label>Origen del contacto</label>
+                <select data-contact-draft="source">
+                  <option value="" ${!form.source ? 'selected' : ''}>Sin asignar</option>
+                  ${CONTACT_SOURCES.map((src) => `<option value="${src.key}" ${form.source === src.key ? 'selected' : ''}>${src.label}</option>`).join('')}
+                </select>
+                ${!form.source && guessContactSourceFromComments(form.comments) ? `<div class="small">Tus comentarios dicen «${getContactSourceLabel(guessContactSourceFromComments(form.comments))}».</div>` : ''}
               </div>
               <div>
                 <label>Nombre del cliente</label>
@@ -12340,20 +12469,20 @@ Objetivo
         `;
       }
       if (view === 'agenda') {
-        const agendaRows = [...state.contacts]
-          .sort((a, b) => (Number(a.clientNumber) || 0) - (Number(b.clientNumber) || 0))
+        const agendaRows = filteredContacts
           .map((item) => `
             <tr class="attendance-row-clickable" data-action="view-contact" data-id="${item.id}">
               <td class="client-number-cell"><strong>#${formatNumber(item.clientNumber)}</strong></td>
-              <td><strong class="${item.isFriend ? 'client-friend-name' : ''}">${sanitize(item.name)}${item.isFriend ? '<span class="client-friend-glint"> ✦</span>' : ''}</strong></td>
+              <td><strong class="${item.isFriend ? 'client-friend-name' : ''}">${sanitize(item.name)}${item.isFriend ? '<span class="client-friend-glint"> ✦</span>' : ''}</strong> ${renderContactSourcePill(item)}</td>
             </tr>`).join('');
         return `
           <div class="card">
-            <div class="section-title"><div class="expense-detail-title">${backBtn}<h2>Agenda de clientes</h2></div><span class="pill ok">${state.contacts.length}</span></div>
+            <div class="section-title"><div class="expense-detail-title">${backBtn}<h2>Agenda de clientes</h2></div><span class="pill ok">${filteredContacts.length}</span></div>
+            ${renderContactFilterChips()}
             <div class="table-wrap table-compact">
               <table class="contacts-mobile-table">
                 <thead><tr><th>N°</th><th>Cliente</th></tr></thead>
-                <tbody>${agendaRows || '<tr><td colspan="2" class="empty-state">Aún no hay clientes guardados.</td></tr>'}</tbody>
+                <tbody>${agendaRows || `<tr><td colspan="2" class="empty-state">${state.contacts.length ? 'Ningún cliente en este filtro. Toca «Todos».' : 'Aún no hay clientes guardados.'}</td></tr>`}</tbody>
               </table>
             </div>
           </div>
@@ -12394,8 +12523,9 @@ Objetivo
             <h3>Tabla de datos de clientes</h3>
             <p class="subtitle">Base simple y ordenada para tus clientes, lista para conectarse más adelante con el panel de órdenes.</p>
           </div>
-          <span class="pill ok">${state.contacts.length} clientes</span>
+          <span class="pill ok">${filteredContacts.length === state.contacts.length ? `${state.contacts.length} clientes` : `${filteredContacts.length} de ${state.contacts.length}`}</span>
         </div>
+        ${renderContactFilterChips()}
 
         <div class="table-wrap table-compact">
           <table class="contacts-table">
@@ -12404,6 +12534,7 @@ Objetivo
                 <th class="client-number-col">N°</th>
                 <th class="client-icon-col"></th>
                 <th>Cliente</th>
+                <th>Origen</th>
                 <th>Primer contacto</th>
                 <th>Dirección</th>
                 <th>Contacto</th>
@@ -12412,7 +12543,7 @@ Objetivo
                 <th></th>
               </tr>
             </thead>
-            <tbody>${rows || '<tr><td colspan="9" class="empty-state">Aún no hay clientes guardados. Crea el primero con "+ Nuevo cliente".</td></tr>'}</tbody>
+            <tbody>${rows || `<tr><td colspan="10" class="empty-state">${state.contacts.length ? 'Ningún cliente en este filtro. Toca «Todos» para verlos todos.' : 'Aún no hay clientes guardados. Crea el primero con "+ Nuevo cliente".'}</td></tr>`}</tbody>
           </table>
         </div>
 
@@ -12428,7 +12559,7 @@ Objetivo
     const pay = getOrderPaymentStatus(order);
     const delivered = isDeliveryCompleted(order.deliveryState || order.quote?.deliveryState) || String(order.status || '').startsWith('Entregado');
     if (pay.kind === 'paid-status' && pay.financeGap > 1) issues.push(`Figura pagada, pero faltan ${formatCurrency(pay.financeGap)} de cobro en Finanzas`);
-    if (delivered && !getPrimaryAttachment(order, legacyOrderInvoiceAttachment)) issues.push('Entregada sin boleta o factura adjunta');
+    if (delivered && !orderHasDocument(order)) issues.push('Entregada sin boleta o factura registrada');
     if (!order.customerId && !String(order.customerName || '').trim()) issues.push('Sin cliente');
     return issues;
   }
@@ -12440,9 +12571,9 @@ Objetivo
     const warnings = [...getOrderDataIssues(order)];
     const pay = getOrderPaymentStatus(order);
     const delivered = isDeliveryCompleted(order.deliveryState || order.quote?.deliveryState) || String(order.status || '').startsWith('Entregado');
-    const hasInvoice = Boolean(getPrimaryAttachment(order, legacyOrderInvoiceAttachment));
+    const hasInvoice = orderHasDocument(order);
     if (pay.kind === 'pending' && pay.pending > 1) warnings.push(`Falta cobrar ${formatCurrency(pay.pending)}`);
-    if (!delivered && !hasInvoice && pay.cobrado > 0) warnings.push('Tiene cobros sin boleta o factura adjunta');
+    if (!delivered && !hasInvoice && pay.cobrado > 0) warnings.push('Tiene cobros sin boleta o factura registrada');
     return warnings;
   }
 
@@ -12566,7 +12697,7 @@ Objetivo
       const delivered = !isPrototypeOrder(order) && isDeliveryCompleted(deliveryState);
       const marginAchievement = getMarginAchievement(order.quoteSummary || {});
       const titleRaw = String(order.orderTitle || 'Orden sin título');
-      const hasInvoice = Boolean(getPrimaryAttachment(order, legacyOrderInvoiceAttachment));
+      const hasInvoice = orderHasDocument(order);
       const productImage = getOrderProductImage(order);
       const inTabs = isInTabs(order);
       const issues = getOrderWarnings(order);
@@ -12581,7 +12712,7 @@ Objetivo
           <strong class="ot-card-title">${sanitize(titleRaw)}</strong>
           <div class="ot-tile-status">
             <span class="ot-tile-state"><span class="order-status-dot ${meta.dot}"></span>${sanitize(meta.label || order.status || 'Prospecto')}</span>
-            ${isPrototypeOrder(order) ? '' : `<span class="ot-tile-doc ${hasInvoice ? 'is-ok' : 'is-missing'}" title="${hasInvoice ? 'Boleta/factura adjunta' : 'Sin boleta/factura'}">${hasInvoice ? '✓ Boleta' : 'Sin boleta'}</span>`}
+            ${isPrototypeOrder(order) ? '' : `<span class="ot-tile-doc ${hasInvoice ? 'is-ok' : 'is-missing'}" title="${hasInvoice ? 'Boleta/factura registrada' : 'Sin boleta/factura'}">${hasInvoice ? '✓ Boleta' : 'Sin boleta'}</span>`}
           </div>
           <div class="ot-tile-bottom">
             <span class="ot-card-price">${formatCurrency(order.quoteSummary?.effectiveGross || order.priceGross || 0)}</span>
@@ -12638,7 +12769,7 @@ Objetivo
 
       const materialLines = Array.isArray(sum.materialLines) ? sum.materialLines : [];
       const laborLines = Array.isArray(sum.laborLines) ? sum.laborLines : [];
-      const hasInvoice = Boolean(getPrimaryAttachment(selectedOrder, legacyOrderInvoiceAttachment));
+      const hasInvoice = orderHasDocument(selectedOrder);
       const tabs = [
         ['resumen', 'Resumen'],
         ['materiales', 'Materiales'],
@@ -12866,12 +12997,12 @@ Objetivo
         });
       });
 
-    realOrders.filter((order) => isDeliveryCompleted(order.deliveryState || order.quote?.deliveryState) && !getPrimaryAttachment(order, legacyOrderInvoiceAttachment))
+    realOrders.filter((order) => isDeliveryCompleted(order.deliveryState || order.quote?.deliveryState) && !orderHasDocument(order))
       .forEach((order) => items.push({
         kind: 'invoice', tone: 'warn', sort: 10,
         title: `Falta la boleta o factura: ${order.orderTitle || 'OT'}`,
-        detail: `${order.orderNumber || '-'} · entregada sin documento adjunto`,
-        action: `data-action="go-to-order" data-id="${sanitize(order.id)}" data-tab="documentos"`, cta: 'Adjuntar'
+        detail: `${order.orderNumber || '-'} · entregada sin documento registrado`,
+        action: `data-action="go-to-order" data-id="${sanitize(order.id)}" data-tab="documentos"`, cta: 'Registrar'
       }));
 
     // Las cuotas vencidas de un mismo gasto van en una sola línea; las por vencer, una por cuota.
@@ -13432,6 +13563,7 @@ Objetivo
         </div>
       </div>
 
+
       <div class="card">
         <div class="section-title"><h3>Bases de datos</h3><span class="pill ok">${rows.length} bases</span></div>
         <div class="table-wrap table-compact">
@@ -13446,7 +13578,6 @@ Objetivo
       <div class="card backup-danger">
         <div class="section-title"><div><h3>Acciones delicadas</h3><p class="subtitle">Úsalas solo si sabes lo que haces. Antes, descarga todo.</p></div></div>
         <div class="inline-actions">
-          <button class="btn btn-soft" data-action="recover-desktop-attachments">Recuperar adjuntos de la app de escritorio</button>
           <button class="btn btn-danger" data-action="delete-all-bases">Eliminar todas las bases</button>
         </div>
       </div>
@@ -13544,10 +13675,10 @@ Objetivo
       const qs = selectedDraftOrder.quoteSummary || {};
       const otTotalPrice = Number(qs.effectiveGross || 0);
       const otAbonoPrice = Math.round(otTotalPrice * 0.5);
-      const hasDraftInvoice = Boolean(getPrimaryAttachment(selectedDraftOrder, legacyOrderInvoiceAttachment));
+      const hasDraftInvoice = orderHasDocument(selectedDraftOrder);
       const draftInvoiceStatus = hasDraftInvoice
-        ? `<span style="color:#16a34a;font-size:11px;font-weight:600;">✓ Boleta/factura adjunta</span>`
-        : `<span style="color:#dc2626;font-size:11px;font-weight:600;">⚠ ¡Sin boleta/factura adjunta!</span>`;
+        ? `<span style="color:#16a34a;font-size:11px;font-weight:600;">✓ Boleta/factura registrada</span>`
+        : `<span style="color:#dc2626;font-size:11px;font-weight:600;">⚠ ¡Sin boleta/factura registrada!</span>`;
       draftOtInfoHtml = `<span style="font-size:11px;color:var(--muted);">Total: <strong style="color:var(--brand)">${formatCurrency(otTotalPrice)}</strong> &nbsp;·&nbsp; Abono 50%: <strong style="color:var(--brand)">${formatCurrency(otAbonoPrice)}</strong></span> &nbsp;·&nbsp; ${draftInvoiceStatus}`;
       if (draft.category === 'Ventas') {
         const hasDraftAbono = String(draft.title).toLowerCase().includes('abono');
@@ -13674,21 +13805,7 @@ Objetivo
         <div id="fin-sueldo-info" style="align-self:flex-end;">${sueldoInfoHtml}</div>
       </div>`;
     } else if (draft.category === 'Herramientas') {
-      const draftAttachment = getPrimaryAttachment(draft, legacyFinanceAttachment);
-      const draftHasPdf = Boolean(draftAttachment);
-      draftContextZoneHtml = `<div class="fin-context-field">
-        <div style="align-self:flex-end;">
-          <label>Documento de compra (PDF)</label>
-          <div style="display:flex;align-items:center;gap:8px;margin-top:4px;">
-            <input type="file" id="fin-herramienta-pdf" accept="application/pdf" style="display:none;" />
-            <button type="button" class="btn btn-soft btn-xs" data-action="pick-herramienta-pdf">${draftHasPdf ? '✓ Cambiar PDF' : '+ Subir boleta/factura'}</button>
-            ${draftHasPdf ? `<button type="button" class="btn btn-soft btn-xs" data-action="view-herramienta-pdf" title="Ver PDF">Ver</button>
-            <button type="button" class="btn btn-soft btn-xs" data-action="download-herramienta-pdf" title="Descargar">Descargar</button>
-            <button type="button" class="btn btn-soft btn-xs danger" data-action="clear-herramienta-pdf" title="Quitar PDF">✕</button>` : ''}
-          </div>
-          ${draftHasPdf ? `<div style="font-size:11px;color:var(--muted);margin-top:4px;">${sanitize(draftAttachment?.fileName || 'documento.pdf')} · ${Number(draftAttachment?.sizeKb || 0)} KB</div>` : ''}
-        </div>
-      </div>`;
+      draftContextZoneHtml = '';
     } else if (draft.category === 'Ingreso de Capital') {
       draftContextZoneHtml = '';
     } else if (draft.category === 'Ahorros (DAP)') {
@@ -13772,20 +13889,22 @@ Objetivo
       const ivaAmount = row.ivaIncluded && rowAmount > 0 ? Math.round(rowAmount * 0.19 / 1.19) : 0;
 
       const otForRow = row.orderId ? (state.orders || []).find((o) => o.id === row.orderId) : null;
-      const otInvoiceAttachment = getPrimaryAttachment(otForRow, legacyOrderInvoiceAttachment);
       const invoiceIcon = otForRow
-        ? (otInvoiceAttachment
-          ? `<span title="Boleta/factura adjunta" style="color:#16a34a;font-size:14px;">✓</span>`
-          : `<span title="¡Sin boleta/factura adjunta!" style="color:#dc2626;font-size:14px;">⚠</span>`)
+        ? (orderHasDocument(otForRow)
+          ? `<span title="${sanitize(getDocLabel(otForRow) || 'Boleta/factura registrada')}" style="color:#16a34a;font-size:14px;">✓</span>`
+          : `<span title="¡Sin boleta/factura registrada!" style="color:#dc2626;font-size:14px;">⚠</span>`)
         : '';
-      // PDF icon for Herramientas row
+      // Documento del movimiento: referencia (tipo + folio) o adjunto antiguo (Ver solo si trae contenido).
       const rowAttachment = getPrimaryAttachment(row, legacyFinanceAttachment);
-      const rowHasPdf = row.category === 'Herramientas' && Boolean(rowAttachment);
-      const pdfDocIcon = row.category === 'Herramientas'
-        ? (rowHasPdf
-          ? `<span title="PDF adjunto" style="color:#16a34a;font-size:14px;cursor:pointer;" data-action="view-herramienta-entry-pdf" data-id="${sanitize(row.id)}">▤</span>`
-          : `<span title="Sin documento adjunto" style="color:#dc2626;font-size:14px;">⚠</span>`)
+      const rowHasPdf = Boolean(rowAttachment) && !isAttachmentDesktopOnly(rowAttachment);
+      const rowDocLabel = getDocLabel(row);
+      const rowHasDoc = Boolean(rowDocLabel || rowAttachment);
+      const pdfDocIcon = (row.category === 'Herramientas' || rowHasDoc)
+        ? (rowHasDoc
+          ? `<span title="${sanitize(rowDocLabel || `Adjunto antiguo: ${rowAttachment?.fileName || ''}`)}" style="color:#16a34a;font-size:14px;${rowHasPdf ? 'cursor:pointer;' : ''}" ${rowHasPdf ? `data-action="view-herramienta-entry-pdf" data-id="${sanitize(row.id)}"` : ''}>▤</span>`
+          : `<span title="Sin documento registrado" style="color:#dc2626;font-size:14px;">⚠</span>`)
         : invoiceIcon;
+      const rowDocText = rowDocLabel || (rowAttachment ? rowAttachment.fileName || 'documento.pdf' : '');
 
       // Tipo column: for Gastos Administrativos/Salida General show gastoType, for Herramientas show doc type, for Ahorros show end date, for others show orderRef
       let tipoCell;
@@ -13816,7 +13935,7 @@ Objetivo
           <td><span class="pill ${row.category === 'Ventas' ? 'ok' : isAdjust ? 'pill-adjust' : 'info'}" style="font-size:10px;padding:2px 7px;">${sanitize(row.category)}</span></td>
           <td><span class="small">${tipoCell}</span></td>
           <td style="text-align:center;">${pdfDocIcon}</td>
-          <td><strong>${sanitize(row.title)}</strong>${row.detail ? `<br><span class="small" style="color:var(--muted);">${sanitize(row.detail)}</span>` : ''}${rowHasPdf ? `<br><span class="small" style="color:var(--muted);cursor:pointer;" data-action="view-herramienta-entry-pdf" data-id="${sanitize(row.id)}">${sanitize(rowAttachment?.fileName || 'doc.pdf')}</span>` : ''}</td>
+          <td><strong>${sanitize(row.title)}</strong>${row.detail ? `<br><span class="small" style="color:var(--muted);">${sanitize(row.detail)}</span>` : ''}${rowDocText ? `<br><span class="small" style="color:var(--muted);${rowHasPdf ? 'cursor:pointer;' : ''}" ${rowHasPdf ? `data-action="view-herramienta-entry-pdf" data-id="${sanitize(row.id)}"` : ''}>${sanitize(rowDocText)}</span>` : ''}</td>
           <td class="finance-income-cell">${Number(row.income) > 0 ? formatCurrency(row.income) : ''}</td>
           <td class="finance-expense-cell">${Number(row.expense) > 0 ? formatCurrency(row.expense) : ''}</td>
           <td class="finance-balance-cell ${balanceNeg ? 'negative' : ''}">${formatCurrency(row.runningBalance)}</td>
@@ -13901,10 +14020,10 @@ Objetivo
         const herramientaEntries = allEntries.filter((e) => e.category === 'Herramientas');
         const conFactura = herramientaEntries.filter((e) => e.ivaIncluded);
         const conBoleta  = herramientaEntries.filter((e) => !e.ivaIncluded);
-        const conDoc = herramientaEntries.filter((e) => Boolean(getPrimaryAttachment(e, legacyFinanceAttachment)));
+        const conDoc = herramientaEntries.filter((e) => hasOwnerDocument(e, legacyFinanceAttachment));
         subDetail = `<div class="cat-row" style="font-size:11px;padding-left:10px;"><span style="color:#7c3aed;">↳ Con factura</span><span class="finance-expense-cell">${formatCurrency(conFactura.reduce((s,e) => s+Number(e.expense||0),0))}</span></div>` +
           `<div class="cat-row" style="font-size:11px;padding-left:10px;"><span style="color:#6b7280;">↳ Con boleta</span><span class="finance-expense-cell">${formatCurrency(conBoleta.reduce((s,e) => s+Number(e.expense||0),0))}</span></div>` +
-          `<div class="cat-row" style="font-size:11px;padding-left:10px;color:var(--muted);">▤ Con documento adjunto: ${conDoc.length} de ${herramientaEntries.length}</div>`;
+          `<div class="cat-row" style="font-size:11px;padding-left:10px;color:var(--muted);">▤ Con documento: ${conDoc.length} de ${herramientaEntries.length}</div>`;
       } else if (ct.category === 'Ingreso de Capital') {
         const capEntries = allEntries.filter((e) => e.category === 'Ingreso de Capital');
         subDetail = `<div class="cat-row" style="font-size:11px;padding-left:10px;color:var(--muted);">${capEntries.length} inyecci${capEntries.length !== 1 ? 'ones' : 'ón'} de capital</div>`;
@@ -14016,6 +14135,7 @@ Objetivo
           </div>
           <!-- 2. Zona contextual compacta (OT o grupo/insumo según categoría) -->
           <div id="fin-context-zone">${draftContextZoneHtml}</div>
+          <div id="fin-doc-zone">${renderFinanceDocZone(state.ui.financeDraft || draft)}</div>
           <!-- 3. Montos -->
           <div class="fin-amounts-row">
             <div>
@@ -15117,8 +15237,7 @@ Objetivo
 
     const rows = (draft.entries || []).map((entry, index) => {
       const isPaid = entry.status === 'pagado';
-      const attachment = getPrimaryAttachment(entry, legacyExpenseAttachment);
-      const hasPdf = Boolean(attachment);
+      const hasPdf = hasOwnerDocument(entry, legacyExpenseAttachment);
       const hasNote = Boolean(String(entry.notes || '').trim());
       return `
         <tr>
@@ -15127,8 +15246,7 @@ Objetivo
           <td><input type="date" data-entry-id="${entry.id}" data-expense-entry-field="date" value="${sanitize(entry.date || '')}" /></td>
           <td><button type="button" class="expense-icon-btn ${isPaid ? 'ok' : 'bad'}" data-action="toggle-expense-entry-status" data-entry-id="${entry.id}" title="${isPaid ? 'Pagado' : 'No pagado'}" aria-label="${isPaid ? 'Pagado' : 'No pagado'}">${isPaid ? iconSvg('statusOn') : iconSvg('statusOff')}</button></td>
           <td>
-            <button type="button" class="expense-icon-btn ${hasPdf ? 'ok' : 'bad'}" data-action="open-expense-file-menu" data-entry-id="${entry.id}" title="${hasPdf ? 'Comprobante adjunto' : 'Sin comprobante'}" aria-label="Comprobante">${SVG_FOLDER}</button>
-            <input id="expense-pdf-input-${entry.id}" class="expense-file-hidden-input" type="file" accept="application/pdf,.pdf" data-expense-entry-pdf="true" data-entry-id="${entry.id}" ${hasPdf ? 'disabled' : ''} />
+            <button type="button" class="expense-icon-btn ${hasPdf ? 'ok' : 'bad'}" data-action="open-expense-file-menu" data-entry-id="${entry.id}" title="${hasPdf ? 'Documento registrado' : 'Sin documento'}" aria-label="Documento">${SVG_FOLDER}</button>
           </td>
           <td><button type="button" class="expense-icon-btn ${hasNote ? 'has-note' : ''}" data-action="open-expense-notes" data-entry-id="${entry.id}" title="Observaciones" aria-label="Observaciones">${SVG_COMMENT}</button></td>
         </tr>
@@ -15190,17 +15308,34 @@ Objetivo
     `;
   }
 
+  // Celda "Documento" de una cuota: tipo + folio + nombre sugerido (y el adjunto antiguo si lo hay).
+  function renderExpenseDocCell(card, entry, index, attachment) {
+    const docType = normalizeDocType(entry.docType);
+    const file = getExpenseDocFile(card, entry, index);
+    return `<div class="doc-ref-row">
+        <select data-entry-id="${entry.id}" data-expense-entry-field="docType" aria-label="Tipo de documento">${renderDocTypeOptions(docType)}</select>
+        <input type="text" maxlength="30" data-entry-id="${entry.id}" data-expense-entry-field="docFolio" value="${sanitize(entry.docFolio || '')}" placeholder="Folio" aria-label="Folio" ${docType ? '' : 'disabled'} />
+        ${docType ? `<button type="button" class="btn btn-soft btn-xs" data-action="copy-doc-file-name" data-name="${sanitize(file.name)}" title="Guárdalo en ${sanitize(DOCS_ROOT_FOLDER)} › ${sanitize(file.folder.replace(/\//g, ' › '))} como: ${sanitize(file.name)}">Copiar nombre</button>` : ''}
+      </div>
+      ${attachment ? `<div class="doc-ref-legacy">${renderLegacyAttachmentLinks(attachment, `data-action="view-expense-pdf" data-entry-id="${entry.id}"`, `data-action="download-expense-pdf" data-entry-id="${entry.id}"`)}</div>` : ''}`;
+  }
+
   function openExpenseFileMenu(entryId) {
-    const entry = (state.ui.expenseDraft?.entries || []).find((item) => item.id === entryId);
-    if (!entry) return;
-    const hasPdf = Boolean(getPrimaryAttachment(entry, legacyExpenseAttachment));
-    const item = (action, label, enabled) => `<button type="button" class="custom-dropdown-option" ${enabled ? `data-action="${action}" data-entry-id="${entryId}" data-close-picker="1"` : 'disabled'}><span class="option-name">${label}</span></button>`;
-    openPickerModal('Comprobante PDF', [
-      item('pick-expense-pdf', 'Subir PDF', !hasPdf),
-      item('view-expense-pdf', 'Ver', hasPdf),
-      item('download-expense-pdf', 'Descargar', hasPdf),
-      item('clear-expense-pdf', 'Quitar', hasPdf)
-    ].join(''));
+    const draft = state.ui.expenseDraft;
+    const index = (draft?.entries || []).findIndex((item) => item.id === entryId);
+    if (index < 0) return;
+    const entry = draft.entries[index];
+    const attachment = getPrimaryAttachment(entry, legacyExpenseAttachment);
+    const docType = normalizeDocType(entry.docType);
+    openPickerModal('Documento', `
+      <div class="doc-ref-modal">
+        <label>Tipo<select data-entry-id="${entry.id}" data-expense-entry-field="docType">${renderDocTypeOptions(docType)}</select></label>
+        <label>Folio / N°<input type="text" maxlength="30" data-entry-id="${entry.id}" data-expense-entry-field="docFolio" value="${sanitize(entry.docFolio || '')}" placeholder="Ej: 1234" /></label>
+        ${renderDocFileHint(getExpenseDocFile(draft, entry, index))}
+        ${attachment ? `<div class="doc-ref-legacy">${renderLegacyAttachmentLinks(attachment, `data-action="view-expense-pdf" data-entry-id="${entry.id}" data-close-picker="1"`, `data-action="download-expense-pdf" data-entry-id="${entry.id}"`)}</div>` : ''}
+        <button type="button" class="btn btn-primary" data-action="close-picker-modal">Listo</button>
+      </div>
+    `);
   }
 
   function openExpenseNotes(entryId) {
@@ -15268,8 +15403,6 @@ Objetivo
       const dueDays = daysUntil(dueDate);
       const dueTone = isPaid || dueDays === null ? '' : (dueDays < 0 ? 'is-overdue' : (dueDays <= 7 ? 'is-soon' : ''));
       const expenseAttachment = getPrimaryAttachment(entry, legacyExpenseAttachment);
-      const hasPdf = Boolean(expenseAttachment);
-      const pdfInputId = `expense-pdf-input-${entry.id}`;
       return `
         <tr>
           <td>${index + 1}</td>
@@ -15282,35 +15415,7 @@ Objetivo
               <span>${isPaid ? 'Pagado' : 'No pagado'}</span>
             </button>
           </td>
-          <td>
-            <div class="expense-file-actions">
-              <button
-                type="button"
-                class="expense-file-icon upload ${hasPdf ? 'is-disabled' : ''}"
-                data-action="pick-expense-pdf"
-                data-entry-id="${entry.id}"
-                ${hasPdf ? 'disabled' : ''}
-                title="${hasPdf ? 'Ya existe PDF cargado' : 'Subir PDF'}"
-                aria-label="${hasPdf ? 'PDF ya cargado' : 'Subir PDF'}">${iconSvg('upload')}</button>
-              <input id="${pdfInputId}" class="expense-file-hidden-input" type="file" accept="application/pdf,.pdf" data-expense-entry-pdf="true" data-entry-id="${entry.id}" ${hasPdf ? 'disabled' : ''} />
-            </div>
-            ${expenseAttachment ? `<div class="small expense-file-name">${sanitize(expenseAttachment.fileName)} (${Number(expenseAttachment.sizeKb || 0)} KB)</div>` : '<div class="small">Sin PDF</div>'}
-          </td>
-          <td>
-            ${hasPdf
-    ? `<button type="button" class="expense-file-icon clear" data-action="clear-expense-pdf" data-entry-id="${entry.id}" title="Quitar PDF" aria-label="Quitar PDF">${iconSvg('close')}</button>`
-    : `<span class="expense-file-icon clear is-disabled" aria-disabled="true">${iconSvg('close')}</span>`}
-          </td>
-          <td>
-            ${hasPdf
-    ? `<button type="button" class="expense-file-icon download" data-action="download-expense-pdf" data-entry-id="${entry.id}" title="Descargar PDF" aria-label="Descargar PDF">${iconSvg('download')}</button>`
-    : `<span class="expense-file-icon download is-disabled" title="Sin PDF" aria-disabled="true">${iconSvg('download')}</span>`}
-          </td>
-          <td>
-            ${hasPdf
-    ? `<button type="button" class="expense-file-icon" data-action="view-expense-pdf" data-entry-id="${entry.id}" title="Ver PDF" aria-label="Ver PDF">${iconSvg('eye')}</button>`
-            : `<span class="expense-file-icon is-disabled" title="Sin PDF" aria-disabled="true">${iconSvg('eyeClosed')}</span>`}
-          </td>
+          <td class="expense-doc-cell">${renderExpenseDocCell(draft, entry, index, expenseAttachment)}</td>
           <td><input maxlength="120" data-entry-id="${entry.id}" data-expense-entry-field="notes" value="${sanitize(entry.notes || '')}" placeholder="Observación breve" /></td>
         </tr>
       `;
@@ -15409,21 +15514,18 @@ Objetivo
                   <th>Vence</th>
                   <th>Fecha de pago</th>
                   <th>Estado</th>
-                  <th>Subir PDF</th>
-                  <th>Quitar</th>
-                  <th>Descargar</th>
-                  <th>Ver</th>
+                  <th>Documento</th>
                   <th>Observaciones</th>
                 </tr>
               </thead>
               <tbody>
-                ${rows || '<tr><td colspan="10" class="empty-state">Sin filas configuradas.</td></tr>'}
+                ${rows || '<tr><td colspan="7" class="empty-state">Sin filas configuradas.</td></tr>'}
               </tbody>
               <tfoot>
                 <tr>
                   <td colspan="3"><strong>Total pagado: ${formatCurrency(draftSummary.totalPaid)}</strong></td>
                   <td><strong>${draftSummary.paidCount} de ${draftSummary.totalCount}</strong></td>
-                  <td colspan="6"><strong>Promedio: ${formatCurrency(Math.round(draftSummary.average || 0))}</strong></td>
+                  <td colspan="3"><strong>Promedio: ${formatCurrency(Math.round(draftSummary.average || 0))}</strong></td>
                 </tr>
               </tfoot>
             </table>

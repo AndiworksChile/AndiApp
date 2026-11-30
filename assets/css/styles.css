@@ -3024,3 +3024,39 @@ body.theme-dark .ot-card.ot-tile.is-delivered { background: #1a1a1a; }
 .fin-reconcile-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
 .fin-reconcile-row .is-ok { color: var(--good); font-weight: 600; }
 .fin-reconcile-row .is-bad { color: #dc2626; font-weight: 600; }
+
+/* Visor de adjuntos (blob) y adjuntos sin guardar (2.1.8) */
+.pdf-viewer-image { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; object-fit: contain; }
+.pdf-viewer-card .help { margin: 8px 0 0; }
+
+/* Clientes: origen del contacto y filtros (2.1.8) */
+.contact-toolbar { margin: 0 0 12px; }
+.ot-chip.is-friend       { --chip-color: #b8860b; }
+.ot-chip.is-not-friend   { --chip-color: var(--line-strong); }
+.ot-chip.is-src-marketplace, .contact-source-pill.is-src-marketplace { --chip-color: #1877f2; }
+.ot-chip.is-src-instagram,   .contact-source-pill.is-src-instagram   { --chip-color: #c13584; }
+.ot-chip.is-src-whatsapp,    .contact-source-pill.is-src-whatsapp    { --chip-color: #1f8a44; }
+.ot-chip.is-src-correo,      .contact-source-pill.is-src-correo      { --chip-color: #5b6470; }
+.ot-chip.is-no-source    { --chip-color: var(--muted); }
+.contact-source-pill {
+  --chip-color: var(--muted);
+  display: inline-block; padding: 2px 7px; border-radius: var(--radius);
+  border: 1px solid var(--line); border-left: 3px solid var(--chip-color);
+  font: 600 11px/1.3 var(--f-body); color: var(--ink); white-space: nowrap; vertical-align: middle;
+}
+.fin-doc-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+
+/* Documento (referencia tipo + folio; el archivo vive en la carpeta local) */
+.doc-ref-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.doc-ref-row select { width: auto; min-width: 120px; }
+.doc-ref-row input { width: 96px; }
+.expense-doc-cell .doc-ref-row select { min-width: 110px; height: 32px; }
+.expense-doc-cell .doc-ref-row input { width: 80px; height: 32px; }
+.doc-file-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+.doc-file-hint .doc-file-folder { flex-basis: 100%; }
+.doc-file-hint .doc-file-name { color: var(--ink); font-size: 12px; overflow-wrap: anywhere; }
+.doc-ref-legacy { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.doc-legacy { color: var(--muted); }
+.fin-doc-row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(100px, 160px); gap: 8px; }
+.doc-ref-modal { display: grid; gap: 10px; }
+.doc-ref-modal label { display: grid; gap: 4px; height: auto; }
