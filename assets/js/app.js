@@ -338,7 +338,7 @@ Objetivo
 
   function alertMissingAttachment(attachment) {
     if (isAttachmentDesktopOnly(attachment)) {
-      window.alert(`Este documento es de la app de escritorio antigua y no está guardado en la app.\n\nLo tienes en tu Escritorio, en la carpeta «${DOCS_ROOT_FOLDER}» (el detalle de cada archivo está en INDICE.csv). Original: ${attachment.fileName || ''}`);
+      window.alert(`Este documento es de la app de escritorio antigua y no está guardado en la app.\n\nLo tienes en la carpeta «${DOCS_ROOT_FOLDER}», dentro de la carpeta del proyecto AndiApp (el detalle de cada archivo está en INDICE.csv). Original: ${attachment.fileName || ''}`);
       return;
     }
     window.alert('No se pudo abrir el documento adjunto: el archivo está vacío o dañado.');
@@ -382,7 +382,7 @@ Objetivo
 
   // ── Documentos (boletas, facturas, comprobantes) ──────────────────────────────────────
   // Desde 2.1.8 la app NO guarda el archivo: guarda una referencia (tipo + folio) y sugiere el
-  // nombre y la carpeta donde dejarlo en el computador (Escritorio › Adjuntos AndiApp).
+  // nombre y la carpeta donde dejarlo en el computador (AndiApp › Adjuntos AndiApp, ignorada por git).
   // Los adjuntos antiguos que sí traen su contenido (dataUrl) se pueden seguir viendo.
   const DOC_TYPES = [
     { key: 'boleta', label: 'Boleta' },
@@ -411,9 +411,23 @@ Objetivo
     return type === 'boleta' ? `${label} folio ${folio}` : `${label} ${folio}`;
   }
 
-  // Tiene documento si quedó registrada la referencia o si trae un adjunto antiguo.
+  // Una referencia cuenta solo con los dos datos: tipo Y folio. Con uno solo queda "a medias"
+  // (la advertencia sigue, pero dice exactamente qué falta).
+  function isDocRefComplete(owner) {
+    return Boolean(normalizeDocType(owner?.docType)) && Boolean(String(owner?.docFolio || '').trim());
+  }
+
+  function getDocRefMissing(owner) {
+    const hasType = Boolean(normalizeDocType(owner?.docType));
+    const hasFolio = Boolean(String(owner?.docFolio || '').trim());
+    if (hasType && !hasFolio) return 'Falta el folio';
+    if (!hasType && hasFolio) return 'Falta el tipo de documento';
+    return '';
+  }
+
+  // Tiene documento si la referencia está completa (tipo + folio) o si trae un adjunto antiguo.
   function hasOwnerDocument(owner, legacyFn) {
-    return Boolean(normalizeDocType(owner?.docType)) || Boolean(getPrimaryAttachment(owner, legacyFn));
+    return isDocRefComplete(owner) || Boolean(getPrimaryAttachment(owner, legacyFn));
   }
 
   function orderHasDocument(order) {
@@ -457,11 +471,22 @@ Objetivo
       </div>`;
   }
 
+  // Estado bajo los campos: qué falta (tipo o folio) o que el documento quedó registrado.
+  function renderDocRefStatus(owner, hasDocument) {
+    const missing = getDocRefMissing(owner);
+    if (missing) return `<div class="doc-ref-status is-partial">⚠ ${missing} para dar por registrado el documento.</div>`;
+    if (isDocRefComplete(owner)) {
+      const feminine = ['boleta', 'factura'].includes(normalizeDocType(owner.docType));
+      return `<div class="doc-ref-status is-ok">✓ ${sanitize(getDocLabel(owner))} ${feminine ? 'registrada' : 'registrado'}</div>`;
+    }
+    return hasDocument ? '' : '<div class="doc-ref-status is-missing">Elige el tipo y anota el folio.</div>';
+  }
+
   // Botones Ver / Descargar de un adjunto antiguo (solo si trae su contenido).
   function renderLegacyAttachmentLinks(attachment, viewAttrs, downloadAttrs) {
     if (!attachment) return '';
     if (isAttachmentDesktopOnly(attachment)) {
-      return `<span class="small doc-legacy" title="Archivo de la app de escritorio antigua: está en ${sanitize(DOCS_ROOT_FOLDER)}, en tu Escritorio.">Adjunto antiguo: ${sanitize(attachment.fileName || 'documento.pdf')} (en la carpeta del Escritorio)</span>`;
+      return `<span class="small doc-legacy" title="Archivo de la app de escritorio antigua: está en ${sanitize(DOCS_ROOT_FOLDER)}, dentro de la carpeta del proyecto AndiApp.">Adjunto antiguo: ${sanitize(attachment.fileName || 'documento.pdf')} (en la carpeta ${sanitize(DOCS_ROOT_FOLDER)})</span>`;
     }
     return `<span class="small doc-legacy">Adjunto antiguo: ${sanitize(attachment.fileName || 'documento.pdf')}</span>
       <button type="button" class="btn btn-soft btn-xs" ${viewAttrs}>Ver</button>
@@ -1435,7 +1460,7 @@ Objetivo
             <input type="text" id="fin-doc-folio" maxlength="30" value="${sanitize(draft?.docFolio || '')}" placeholder="Ej: 1234" />
           </div>
         </div>
-        <div id="fin-doc-hint">${normalizeDocType(draft?.docType) ? renderDocFileHint(getFinanceDocFile({ ...draft, ...readFinanceFormForDoc() })) : ''}</div>
+        <div id="fin-doc-hint">${renderFinanceDocHintContent({ ...draft, ...readFinanceFormForDoc() })}</div>
         ${attachment ? `<div class="fin-doc-actions">${renderLegacyAttachmentLinks(attachment, 'data-action="view-herramienta-pdf"', 'data-action="download-herramienta-pdf"')}
           <button type="button" class="btn btn-soft btn-xs danger" data-action="clear-herramienta-pdf" title="Quitar el adjunto antiguo">✕</button></div>` : ''}
       </div>`;
@@ -1448,7 +1473,14 @@ Objetivo
     state.ui.financeDraft = state.ui.financeDraft || {};
     state.ui.financeDraft.docType = normalizeDocType(form.docType);
     state.ui.financeDraft.docFolio = form.docFolio;
-    hint.innerHTML = state.ui.financeDraft.docType ? renderDocFileHint(getFinanceDocFile(form)) : '';
+    hint.innerHTML = renderFinanceDocHintContent(form);
+  }
+
+  // En Finanzas el documento es opcional: sin datos no se muestra nada; a medias, qué falta.
+  function renderFinanceDocHintContent(form) {
+    const missing = getDocRefMissing(form);
+    if (missing) return `<div class="doc-ref-status is-partial">⚠ ${missing}.</div>`;
+    return isDocRefComplete(form) ? renderDocFileHint(getFinanceDocFile(form)) : '';
   }
 
   function refreshFinanceDocZone() {
@@ -4580,6 +4612,7 @@ Objetivo
       if (action === 'set-order-group-priority') {
         const group = actionBtn.dataset.group || '';
         state.ui.orderGroupPriority = !group || state.ui.orderGroupPriority === group ? '' : group;
+        state.ui.orderKeepVisibleId = null;
         render();
       }
 
@@ -4685,6 +4718,7 @@ Objetivo
       }
 
       if (action === 'open-order-card') {
+        if (!idsEqual(actionBtn.dataset.id, state.ui.orderKeepVisibleId)) state.ui.orderKeepVisibleId = null;
         state.ui.selectedOrderId = actionBtn.dataset.id || null;
         state.currentView = 'orders';
         state.ui.orderFichaOpen = isMobileViewport();
@@ -5435,7 +5469,7 @@ Objetivo
         const ivaIncluded = Boolean(document.getElementById('fin-iva-included')?.checked);
         const savingsEndDate = String(document.getElementById('fin-savings-end-date')?.value || '').trim();
         const docType = normalizeDocType(document.getElementById('fin-doc-type')?.value);
-        const docFolio = docType ? String(document.getElementById('fin-doc-folio')?.value || '').trim() : '';
+        const docFolio = String(document.getElementById('fin-doc-folio')?.value || '').trim();
 
         if (!date) {
           window.alert('Ingresa la fecha del movimiento.');
@@ -6258,6 +6292,7 @@ Objetivo
         || target.dataset.collection
         || target.dataset.expenseDraft
         || target.dataset.expenseEntryField
+        || target.dataset.orderDocField
         || target.dataset.dbDraft
         || target.dataset.laborTime
         || target.dataset.contactDraft
@@ -6445,7 +6480,14 @@ Objetivo
         }
         stampBaseUpdate('orders', { silent: true });
         logActivity(`Documento de ${order.orderNumber}: ${getDocLabel(order) || 'sin documento'}`);
+        // La OT que se está editando no desaparece del filtro (p. ej. Advertencias) aunque ya
+        // quede resuelta: se mantiene a la vista hasta cambiar de chip o elegir otra OT.
+        state.ui.orderKeepVisibleId = order.id;
         render();
+        // Tras elegir el tipo, el cursor pasa directo al folio si aún falta.
+        if (field === 'docType' && order.docType && !String(order.docFolio || '').trim()) {
+          document.querySelector(`[data-order-doc-field="docFolio"][data-order-id="${order.id}"]`)?.focus();
+        }
         return;
       }
 
@@ -6462,7 +6504,7 @@ Objetivo
           };
         });
         // En el celular el documento se edita en un modal: se repinta para mostrar el nombre sugerido.
-        if (field === 'docType' && target.closest('#picker-modal')) openExpenseFileMenu(entryId);
+        if ((field === 'docType' || field === 'docFolio') && target.closest('#picker-modal')) openExpenseFileMenu(entryId);
         scheduleSafeRender();
         return;
       }
@@ -11055,9 +11097,10 @@ Objetivo
         <div class="small ot-invoice-title">Boleta / factura</div>
         <div class="doc-ref-row">
           <select data-order-doc-field="docType" data-order-id="${orderId}" aria-label="Tipo de documento">${renderDocTypeOptions(docType)}</select>
-          <input type="text" data-order-doc-field="docFolio" data-order-id="${orderId}" maxlength="30" value="${sanitize(order?.docFolio || '')}" placeholder="Folio" aria-label="Folio" ${docType ? '' : 'disabled'} />
+          <input type="text" data-order-doc-field="docFolio" data-order-id="${orderId}" maxlength="30" value="${sanitize(order?.docFolio || '')}" placeholder="Folio" aria-label="Folio" inputmode="numeric" />
         </div>
-        ${docType ? renderDocFileHint(getOrderDocFile(order)) : ''}
+        ${renderDocRefStatus(order, orderHasDocument(order))}
+        ${isDocRefComplete(order) ? renderDocFileHint(getOrderDocFile(order)) : ''}
         ${invoiceAttachment ? `<div class="doc-ref-legacy">${renderLegacyAttachmentLinks(invoiceAttachment, `data-action="view-order-invoice-pdf" data-order-id="${orderId}"`, `data-action="download-order-invoice-pdf" data-order-id="${orderId}"`)}</div>` : ''}
       </div>
     `;
@@ -12559,7 +12602,10 @@ Objetivo
     const pay = getOrderPaymentStatus(order);
     const delivered = isDeliveryCompleted(order.deliveryState || order.quote?.deliveryState) || String(order.status || '').startsWith('Entregado');
     if (pay.kind === 'paid-status' && pay.financeGap > 1) issues.push(`Figura pagada, pero faltan ${formatCurrency(pay.financeGap)} de cobro en Finanzas`);
-    if (delivered && !orderHasDocument(order)) issues.push('Entregada sin boleta o factura registrada');
+    if (delivered && !orderHasDocument(order)) {
+      const partial = getDocRefMissing(order);
+      issues.push(partial ? `Entregada: a la boleta o factura le falta ${partial === 'Falta el folio' ? 'el folio' : 'el tipo'}` : 'Entregada sin boleta o factura registrada');
+    }
     if (!order.customerId && !String(order.customerName || '').trim()) issues.push('Sin cliente');
     return issues;
   }
@@ -12573,7 +12619,10 @@ Objetivo
     const delivered = isDeliveryCompleted(order.deliveryState || order.quote?.deliveryState) || String(order.status || '').startsWith('Entregado');
     const hasInvoice = orderHasDocument(order);
     if (pay.kind === 'pending' && pay.pending > 1) warnings.push(`Falta cobrar ${formatCurrency(pay.pending)}`);
-    if (!delivered && !hasInvoice && pay.cobrado > 0) warnings.push('Tiene cobros sin boleta o factura registrada');
+    if (!delivered && !hasInvoice && pay.cobrado > 0) {
+      const partial = getDocRefMissing(order);
+      warnings.push(partial ? `Tiene cobros: a la boleta o factura le falta ${partial === 'Falta el folio' ? 'el folio' : 'el tipo'}` : 'Tiene cobros sin boleta o factura registrada');
+    }
     return warnings;
   }
 
@@ -12637,7 +12686,9 @@ Objetivo
     const priorityGroups = [...ORDER_GROUPS, ORDER_WARNINGS_GROUP];
     const groupPriority = priorityGroups.some((group) => group.key === state.ui.orderGroupPriority) ? state.ui.orderGroupPriority : '';
     const inPriorityGroup = (order) => (groupPriority === 'warnings' ? getOrderWarnings(order).length > 0 : getOrderGroup(order) === groupPriority);
-    if (groupPriority) visibleOrders = visibleOrders.filter(inPriorityGroup);
+    const keepVisibleId = state.ui.orderKeepVisibleId;
+    if (groupPriority) visibleOrders = visibleOrders.filter((order) => inPriorityGroup(order) || idsEqual(order.id, keepVisibleId));
+    const isResolvedHere = (order) => Boolean(groupPriority) && idsEqual(order.id, keepVisibleId) && !inPriorityGroup(order);
     // La ficha muestra la OT elegida si está a la vista; si el filtro la ocultó, la primera visible.
     const selectedOrder = visibleOrders.find((item) => idsEqual(item.id, state.ui.selectedOrderId))
       || visibleOrders[0]
@@ -12702,7 +12753,7 @@ Objetivo
       const inTabs = isInTabs(order);
       const issues = getOrderWarnings(order);
       return `
-        <div class="ot-card ot-tile ${meta.className} ${delivered ? 'is-delivered' : ''} ${idsEqual(selectedOrder?.id, order.id) ? 'selected' : ''}" role="button" tabindex="0" data-action="open-order-card" data-id="${order.id}" title="${sanitize(titleRaw)}">
+        <div class="ot-card ot-tile ${meta.className} ${delivered ? 'is-delivered' : ''} ${idsEqual(selectedOrder?.id, order.id) ? 'selected' : ''} ${isResolvedHere(order) ? 'is-resolved' : ''}" role="button" tabindex="0" data-action="open-order-card" data-id="${order.id}" title="${sanitize(titleRaw)}">
           <div class="ot-tile-top">
             <button type="button" class="ot-tab-add-btn ${inTabs ? 'is-added' : ''}" data-action="add-order-tab" data-id="${order.id}" title="${inTabs ? 'Ya está en pestañas' : 'Agregar a pestañas'}" aria-label="${inTabs ? 'Ya está en pestañas' : 'Agregar a pestañas'}">${inTabs ? '✓' : '+'}</button>
             <span class="ot-card-number">${sanitize(order.orderNumber || '-')}</span>
@@ -12712,7 +12763,13 @@ Objetivo
           <strong class="ot-card-title">${sanitize(titleRaw)}</strong>
           <div class="ot-tile-status">
             <span class="ot-tile-state"><span class="order-status-dot ${meta.dot}"></span>${sanitize(meta.label || order.status || 'Prospecto')}</span>
-            ${isPrototypeOrder(order) ? '' : `<span class="ot-tile-doc ${hasInvoice ? 'is-ok' : 'is-missing'}" title="${hasInvoice ? 'Boleta/factura registrada' : 'Sin boleta/factura'}">${hasInvoice ? '✓ Boleta' : 'Sin boleta'}</span>`}
+            ${isPrototypeOrder(order) ? '' : (() => {
+              const partial = !hasInvoice && getDocRefMissing(order);
+              if (hasInvoice) return `<span class="ot-tile-doc is-ok" title="${sanitize(getDocLabel(order) || 'Boleta/factura registrada')}">✓ ${sanitize(DOC_TYPES.find((item) => item.key === normalizeDocType(order.docType))?.label || 'Boleta')}</span>`;
+              if (partial) return `<span class="ot-tile-doc is-missing" title="${sanitize(partial)}">${normalizeDocType(order.docType) ? 'Sin folio' : 'Sin tipo'}</span>`;
+              return '<span class="ot-tile-doc is-missing" title="Sin boleta/factura">Sin boleta</span>';
+            })()}
+            ${isResolvedHere(order) ? '<span class="ot-tile-resolved" title="Ya no tiene advertencias. Saldrá de este filtro al cambiar de chip o elegir otra OT.">Resuelta</span>' : ''}
           </div>
           <div class="ot-tile-bottom">
             <span class="ot-card-price">${formatCurrency(order.quoteSummary?.effectiveGross || order.priceGross || 0)}</span>
@@ -13897,13 +13954,14 @@ Objetivo
       // Documento del movimiento: referencia (tipo + folio) o adjunto antiguo (Ver solo si trae contenido).
       const rowAttachment = getPrimaryAttachment(row, legacyFinanceAttachment);
       const rowHasPdf = Boolean(rowAttachment) && !isAttachmentDesktopOnly(rowAttachment);
-      const rowDocLabel = getDocLabel(row);
+      const rowDocMissing = getDocRefMissing(row);
+      const rowDocLabel = isDocRefComplete(row) ? getDocLabel(row) : '';
       const rowHasDoc = Boolean(rowDocLabel || rowAttachment);
       const pdfDocIcon = (row.category === 'Herramientas' || rowHasDoc)
         ? (rowHasDoc
           ? `<span title="${sanitize(rowDocLabel || `Adjunto antiguo: ${rowAttachment?.fileName || ''}`)}" style="color:#16a34a;font-size:14px;${rowHasPdf ? 'cursor:pointer;' : ''}" ${rowHasPdf ? `data-action="view-herramienta-entry-pdf" data-id="${sanitize(row.id)}"` : ''}>▤</span>`
-          : `<span title="Sin documento registrado" style="color:#dc2626;font-size:14px;">⚠</span>`)
-        : invoiceIcon;
+          : `<span title="${rowDocMissing || 'Sin documento registrado'}" style="color:#dc2626;font-size:14px;">⚠</span>`)
+        : (rowDocMissing ? `<span title="${rowDocMissing}" style="color:#dc2626;font-size:14px;">⚠</span>` : invoiceIcon);
       const rowDocText = rowDocLabel || (rowAttachment ? rowAttachment.fileName || 'documento.pdf' : '');
 
       // Tipo column: for Gastos Administrativos/Salida General show gastoType, for Herramientas show doc type, for Ahorros show end date, for others show orderRef
@@ -15314,8 +15372,9 @@ Objetivo
     const file = getExpenseDocFile(card, entry, index);
     return `<div class="doc-ref-row">
         <select data-entry-id="${entry.id}" data-expense-entry-field="docType" aria-label="Tipo de documento">${renderDocTypeOptions(docType)}</select>
-        <input type="text" maxlength="30" data-entry-id="${entry.id}" data-expense-entry-field="docFolio" value="${sanitize(entry.docFolio || '')}" placeholder="Folio" aria-label="Folio" ${docType ? '' : 'disabled'} />
-        ${docType ? `<button type="button" class="btn btn-soft btn-xs" data-action="copy-doc-file-name" data-name="${sanitize(file.name)}" title="Guárdalo en ${sanitize(DOCS_ROOT_FOLDER)} › ${sanitize(file.folder.replace(/\//g, ' › '))} como: ${sanitize(file.name)}">Copiar nombre</button>` : ''}
+        <input type="text" maxlength="30" data-entry-id="${entry.id}" data-expense-entry-field="docFolio" value="${sanitize(entry.docFolio || '')}" placeholder="Folio" aria-label="Folio" class="${getDocRefMissing(entry) === 'Falta el folio' ? 'is-missing' : ''}" />
+        ${getDocRefMissing(entry) ? `<span class="doc-ref-flag" title="${getDocRefMissing(entry)}">⚠</span>` : ''}
+        ${isDocRefComplete(entry) ? `<button type="button" class="btn btn-soft btn-xs" data-action="copy-doc-file-name" data-name="${sanitize(file.name)}" title="Guárdalo en ${sanitize(DOCS_ROOT_FOLDER)} › ${sanitize(file.folder.replace(/\//g, ' › '))} como: ${sanitize(file.name)}">Copiar nombre</button>` : ''}
       </div>
       ${attachment ? `<div class="doc-ref-legacy">${renderLegacyAttachmentLinks(attachment, `data-action="view-expense-pdf" data-entry-id="${entry.id}"`, `data-action="download-expense-pdf" data-entry-id="${entry.id}"`)}</div>` : ''}`;
   }
@@ -15331,7 +15390,8 @@ Objetivo
       <div class="doc-ref-modal">
         <label>Tipo<select data-entry-id="${entry.id}" data-expense-entry-field="docType">${renderDocTypeOptions(docType)}</select></label>
         <label>Folio / N°<input type="text" maxlength="30" data-entry-id="${entry.id}" data-expense-entry-field="docFolio" value="${sanitize(entry.docFolio || '')}" placeholder="Ej: 1234" /></label>
-        ${renderDocFileHint(getExpenseDocFile(draft, entry, index))}
+        ${renderDocRefStatus(entry, hasOwnerDocument(entry, legacyExpenseAttachment))}
+        ${isDocRefComplete(entry) ? renderDocFileHint(getExpenseDocFile(draft, entry, index)) : ''}
         ${attachment ? `<div class="doc-ref-legacy">${renderLegacyAttachmentLinks(attachment, `data-action="view-expense-pdf" data-entry-id="${entry.id}" data-close-picker="1"`, `data-action="download-expense-pdf" data-entry-id="${entry.id}"`)}</div>` : ''}
         <button type="button" class="btn btn-primary" data-action="close-picker-modal">Listo</button>
       </div>

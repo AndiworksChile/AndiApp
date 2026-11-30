@@ -3060,3 +3060,11 @@ body.theme-dark .ot-card.ot-tile.is-delivered { background: #1a1a1a; }
 .fin-doc-row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(100px, 160px); gap: 8px; }
 .doc-ref-modal { display: grid; gap: 10px; }
 .doc-ref-modal label { display: grid; gap: 4px; height: auto; }
+.doc-ref-status { margin-top: 6px; font-size: 12px; font-weight: 600; }
+.doc-ref-status.is-ok { color: #16a34a; }
+.doc-ref-status.is-partial { color: var(--warn, #b45309); }
+.doc-ref-status.is-missing { color: var(--muted); font-weight: 400; }
+.doc-ref-row input.is-missing { border-color: var(--warn, #b45309); }
+.doc-ref-flag { color: var(--warn, #b45309); font-size: 13px; }
+.ot-tile.is-resolved { opacity: .7; }
+.ot-tile-resolved { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: #16a34a; border: 1px solid currentColor; border-radius: 4px; padding: 0 5px; }
