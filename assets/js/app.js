@@ -444,10 +444,60 @@ Objetivo
     return { folder: DOC_FOLDERS.order, name: `${name}.pdf` };
   }
 
+  function getExpenseEntryPeriod(card, entry, index) {
+    return String(entry?.date || getExpenseEntryDueDate(card, index) || '').slice(0, 7);
+  }
+
+  // Folio propio de los gastos fijos (2.2.0): primera palabra del gasto en mayúsculas y sin tildes + MMAAAA.
+  // Ej: Agua, agosto 2026 → AGUA082026. Si el mismo gasto tiene dos cuotas en el mismo mes, la segunda lleva B, la tercera C…
+  function getExpenseDocCode(card) {
+    const firstWord = String(card?.name || '').normalize('NFD').replace(/[̀-ͯ]/g, '').trim().split(/\s+/)[0] || '';
+    return firstWord.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'GASTO';
+  }
+
+  function suggestExpenseFolio(card, index) {
+    const entries = card?.entries || [];
+    const period = getExpenseEntryPeriod(card, entries[index], index);
+    if (!/^\d{4}-\d{2}$/.test(period)) return '';
+    const repeats = entries.slice(0, index).filter((item, i) => getExpenseEntryPeriod(card, item, i) === period).length;
+    const suffix = repeats ? String.fromCharCode(65 + Math.min(repeats, 25)) : '';
+    return `${getExpenseDocCode(card)}${period.slice(5, 7)}${period.slice(0, 4)}${suffix}`;
+  }
+
+  // Convierte una vez los folios de Gastos al formato propio. El número del proveedor queda en docProviderRef.
+  function migrateExpenseFolios() {
+    if (!state.expenses || Number(state.expenses.docFolioScheme) >= 2) return false;
+    // Cuotas antiguas sin fecha: se toma la del documento adjunto (sin fecha no hay folio).
+    const knownDocDates = {
+      'Certificado_de_Dominio_WEB.pdf': '2026-04-02',
+      'Comprobante_Enero_ENEL.pdf': '2026-01-13',
+      'Comprobante_Febrero_ENEL.pdf': '2026-02-06'
+    };
+    const convertCard = (card) => {
+      (card?.entries || []).forEach((entry, index) => {
+        const attachedName = getPrimaryAttachment(entry, legacyExpenseAttachment)?.fileName || '';
+        if (!entry.date && knownDocDates[attachedName]) entry.date = knownDocDates[attachedName];
+        const hasRef = normalizeDocType(entry.docType) || String(entry.docFolio || '').trim();
+        if (!hasRef) return;
+        const folio = suggestExpenseFolio(card, index);
+        if (!folio || entry.docFolio === folio) return;
+        const previous = String(entry.docFolio || '').trim();
+        if (previous && !entry.docProviderRef) entry.docProviderRef = previous;
+        entry.docFolio = folio;
+      });
+    };
+    (state.expenses.cards || []).forEach(convertCard);
+    if (state.ui?.expenseDraft) convertCard(state.ui.expenseDraft);
+    state.expenses.docFolioScheme = 2;
+    return true;
+  }
+
   function getExpenseDocFile(card, entry, index) {
     const cardName = cleanDocFileName(card?.name || 'Gasto');
-    const period = String(entry?.date || getExpenseEntryDueDate(card, index) || '').slice(0, 7);
-    const name = cleanDocFileName(period ? `${period} ${cardName}` : `${cardName} ${entry?.label || ''}`);
+    const period = getExpenseEntryPeriod(card, entry, index);
+    const folio = String(entry?.docFolio || '').trim();
+    const base = period ? `${period} ${cardName}` : `${cardName} ${entry?.label || ''}`;
+    const name = cleanDocFileName(folio ? `${base} - ${folio}` : base);
     return { folder: `${DOC_FOLDERS.expense}/${cardName}`, name: `${name}.pdf` };
   }
 
@@ -3507,6 +3557,7 @@ Objetivo
       const selected = state.expenses.cards.find((card) => card.id === state.ui.selectedExpenseId);
       state.ui.expenseDraft = selected ? JSON.parse(JSON.stringify(selected)) : null;
     }
+    const expenseFoliosConverted = migrateExpenseFolios();
     if (state.ui.theme !== 'dark' && state.ui.theme !== 'light') {
       state.ui.theme = 'light';
     }
@@ -3521,6 +3572,10 @@ Objetivo
     applyTheme(state.ui.theme);
     renderFooterMeta();
     bindEvents();
+    if (expenseFoliosConverted) {
+      stampBaseUpdate('expenses', { silent: true });
+      logActivity('Gastos: folios convertidos al formato propio (ej. AGUA082026)', { undoable: false });
+    }
     render();
     migrateLegacyAttachmentsToUnified();
   }
@@ -6496,6 +6551,10 @@ Objetivo
         const entryId = target.dataset.entryId;
         const field = target.dataset.expenseEntryField;
         if (!draft || !entryId || !field) return;
+        const entryIndex = (draft.entries || []).findIndex((entry) => entry.id === entryId);
+        // Folio sugerido antes del cambio (el evento input ya pudo haber escrito el valor nuevo en el borrador).
+        const previousDraft = { ...draft, entries: (draft.entries || []).map((entry) => (entry.id === entryId && field === 'date' ? { ...entry, date: target.defaultValue } : entry)) };
+        const previousSuggestion = entryIndex >= 0 ? suggestExpenseFolio(previousDraft, entryIndex) : '';
         draft.entries = (draft.entries || []).map((entry) => {
           if (entry.id !== entryId) return entry;
           return {
@@ -6503,6 +6562,18 @@ Objetivo
             [field]: field === 'amount' ? (Number(parseValue(target)) || 0) : parseValue(target)
           };
         });
+        // Gastos llevan folio propio: al elegir el tipo se llena solo; si cambia la fecha, se actualiza
+        // (solo cuando el folio era el sugerido, nunca pisa uno escrito a mano).
+        if (entryIndex >= 0 && (field === 'docType' || field === 'date')) {
+          const entry = draft.entries[entryIndex];
+          const currentFolio = String(entry.docFolio || '').trim();
+          const autoFill = field === 'docType' && normalizeDocType(entry.docType) && !currentFolio;
+          const followDate = field === 'date' && currentFolio && currentFolio === previousSuggestion;
+          if (autoFill || followDate) {
+            const folio = suggestExpenseFolio(draft, entryIndex);
+            if (folio) draft.entries[entryIndex] = { ...entry, docFolio: folio };
+          }
+        }
         // En el celular el documento se edita en un modal: se repinta para mostrar el nombre sugerido.
         if ((field === 'docType' || field === 'docFolio') && target.closest('#picker-modal')) openExpenseFileMenu(entryId);
         scheduleSafeRender();
@@ -15372,7 +15443,7 @@ Objetivo
     const file = getExpenseDocFile(card, entry, index);
     return `<div class="doc-ref-row">
         <select data-entry-id="${entry.id}" data-expense-entry-field="docType" aria-label="Tipo de documento">${renderDocTypeOptions(docType)}</select>
-        <input type="text" maxlength="30" data-entry-id="${entry.id}" data-expense-entry-field="docFolio" value="${sanitize(entry.docFolio || '')}" placeholder="Folio" aria-label="Folio" class="${getDocRefMissing(entry) === 'Falta el folio' ? 'is-missing' : ''}" />
+        <input type="text" maxlength="30" data-entry-id="${entry.id}" data-expense-entry-field="docFolio" value="${sanitize(entry.docFolio || '')}" placeholder="${sanitize(suggestExpenseFolio(card, index) || 'Folio')}" aria-label="Folio" ${entry.docProviderRef ? `title="N° del proveedor: ${sanitize(entry.docProviderRef)}"` : ''} class="${getDocRefMissing(entry) === 'Falta el folio' ? 'is-missing' : ''}" />
         ${getDocRefMissing(entry) ? `<span class="doc-ref-flag" title="${getDocRefMissing(entry)}">⚠</span>` : ''}
         ${isDocRefComplete(entry) ? `<button type="button" class="btn btn-soft btn-xs" data-action="copy-doc-file-name" data-name="${sanitize(file.name)}" title="Guárdalo en ${sanitize(DOCS_ROOT_FOLDER)} › ${sanitize(file.folder.replace(/\//g, ' › '))} como: ${sanitize(file.name)}">Copiar nombre</button>` : ''}
       </div>
@@ -15389,7 +15460,8 @@ Objetivo
     openPickerModal('Documento', `
       <div class="doc-ref-modal">
         <label>Tipo<select data-entry-id="${entry.id}" data-expense-entry-field="docType">${renderDocTypeOptions(docType)}</select></label>
-        <label>Folio / N°<input type="text" maxlength="30" data-entry-id="${entry.id}" data-expense-entry-field="docFolio" value="${sanitize(entry.docFolio || '')}" placeholder="Ej: 1234" /></label>
+        <label>Folio<input type="text" maxlength="30" data-entry-id="${entry.id}" data-expense-entry-field="docFolio" value="${sanitize(entry.docFolio || '')}" placeholder="${sanitize(suggestExpenseFolio(draft, index) || 'Ej: AGUA082026')}" /></label>
+        ${entry.docProviderRef ? `<p class="small muted">N° del proveedor: <span class="mono">${sanitize(entry.docProviderRef)}</span></p>` : ''}
         ${renderDocRefStatus(entry, hasOwnerDocument(entry, legacyExpenseAttachment))}
         ${isDocRefComplete(entry) ? renderDocFileHint(getExpenseDocFile(draft, entry, index)) : ''}
         ${attachment ? `<div class="doc-ref-legacy">${renderLegacyAttachmentLinks(attachment, `data-action="view-expense-pdf" data-entry-id="${entry.id}" data-close-picker="1"`, `data-action="download-expense-pdf" data-entry-id="${entry.id}"`)}</div>` : ''}
