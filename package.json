@@ -1,10 +1,10 @@
 {
   "name": "andiapp",
-  "version": "2.0.0",
+  "version": "2.3.0",
   "description": "AndiApp: plataforma web interna de escenarios, costeo y gestión de OT.",
   "scripts": {
     "dev:web": "serve -l 1420 .",
-    "build:web": "shx rm -rf dist && shx mkdir -p dist && shx cp -r index.html manifest.json assets dist/"
+    "build:web": "shx rm -rf dist && shx mkdir -p dist && shx cp -r index.html manifest.json sw.js assets dist/"
   },
   "keywords": [],
   "author": "",

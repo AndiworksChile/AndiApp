@@ -8,52 +8,8 @@
   let expenseAutoSaveTimers = {};
   const saveFeedbackTimers = {};
   let financeChartObserver = null;
-
-  const AI_PROJECT_CONTEXT_TEXT = `AndiApp · Base IA del proyecto (transferible)
-
-Que es este proyecto
-- AndiApp es una plataforma interna de AndiWorks para modelar escenarios, costear trabajos reales y gestionar ordenes de trabajo con criterio operativo.
-- Busca evitar presupuestos subvalorados, profesionalizar decisiones de precio y centralizar registro de datos comerciales/tecnicos.
-
-Para que sirve en la practica
-- Escenario: define costos fijos, sueldos, eficiencia e IVA.
-- Presupuestador: construye una OT con insumos, mano de obra, CIF y logistica.
-- Base de datos: mantiene insumos, tipos de producto y ayuda externa.
-- Clientes: administra contacto comercial.
-- Panel OT: consolida ordenes y seguimiento (incluye PDF boleta/factura en vista previa OT).
-- Inventario: controla equipamiento deseado.
-- Gastos: administra gastos periodicos y respaldos PDF.
-- Asistencia: registra entrada/salida, pausas y edicion de registros.
-- Finanzas: libro de ingresos/egresos e IVA.
-- Central de respaldos: importa/exporta bases por modulo y descarga global.
-
-Arquitectura tecnica
-- App web estatica (solo navegador): index.html + assets/js + assets/css. Sin backend propio ni bundler.
-- Estado persistente via ERMStorage: localStorage (clave erm-proyecta-state-v1) o, con Firebase configurado, Firestore mediante sync.js.
-- Estado base en ERMDefaults (data.js).
-- Calculos centrales en calculations.js.
-- UI/eventos en app.js.
-- Librerias locales en assets/js/vendor (jspdf, jszip).
-
-Puntos tecnicos criticos
-- Calculo de precios: targetPrice usa margen entre 0 y 95% con formula costo/(1-margen).
-- Logistica: total integra combustible/peajes/estacionamiento/tiempo y costos extra cuando aplican.
-- Respaldos: se usa File System Access API (Guardar como) cuando el navegador la soporta, o descarga estandar.
-- PDFs: visor interno embebido y descarga desde el navegador.
-- Adjuntos (imagenes/PDF) son data URL dentro del estado; sync.js los separa en trozos de Firestore (sin limite practico de 1 MB por documento).
-
-Criterios de calidad
-- No romper logica ni flujos existentes.
-- Mantener consistencia visual entre modulos.
-- Preferir cambios pequenos, verificables y reversibles.
-
-Instrucciones para cualquier IA nueva
-- Leer primero: index.html, assets/js/app.js, assets/js/storage.js, assets/js/data.js, assets/js/calculations.js, assets/css/styles.css.
-- Entender state global y ramas: scenario, quote, database, inventory, expenses, contacts, orders, attendance, finance, ui.
-- Respetar lenguaje visual actual y no introducir cambios de UX no solicitados.
-
-Objetivo
-- Consolidar AndiApp como sistema interno confiable para decidir precios, ejecutar OT con control y conservar historial operacional util para crecer con orden.`;
+  // Aviso breve con el sistema propio (ui-dialogs.js); reemplaza a window.alert.
+  const notify = (message, options) => window.ERMDialog.notify(message, options);
 
   const formatCLP = (value, maxDecimals = 0, minDecimals = 0) => new Intl.NumberFormat('es-CL', {
     style: 'currency',
@@ -338,10 +294,10 @@ Objetivo
 
   function alertMissingAttachment(attachment) {
     if (isAttachmentDesktopOnly(attachment)) {
-      window.alert(`Este documento es de la app de escritorio antigua y no está guardado en la app.\n\nLo tienes en la carpeta «${DOCS_ROOT_FOLDER}», dentro de la carpeta del proyecto AndiApp (el detalle de cada archivo está en INDICE.csv). Original: ${attachment.fileName || ''}`);
+      notify(`Este documento es de la app de escritorio antigua y no está guardado en la app.\n\nLo tienes en la carpeta «${DOCS_ROOT_FOLDER}», dentro de la carpeta del proyecto AndiApp (el detalle de cada archivo está en INDICE.csv). Original: ${attachment.fileName || ''}`);
       return;
     }
-    window.alert('No se pudo abrir el documento adjunto: el archivo está vacío o dañado.');
+    notify('No se pudo abrir el documento adjunto: el archivo está vacío o dañado.');
   }
 
   function legacyOrderInvoiceAttachment(order) {
@@ -3162,14 +3118,9 @@ Objetivo
     input.addEventListener('input', updateComments);
   }
 
-  function confirmSafe(message) {
-    try {
-      if (typeof window.confirm !== 'function') return true;
-      return window.confirm(message);
-    } catch (error) {
-      console.warn('No se pudo abrir el diálogo de confirmación.', error);
-      return true;
-    }
+  // Confirmación con el diálogo propio de la app (ui-dialogs.js). Devuelve una promesa: usar con await.
+  function confirmSafe(message, options) {
+    return window.ERMDialog.confirm(message, options);
   }
 
   function idsEqual(left, right) {
@@ -3202,23 +3153,50 @@ Objetivo
   // Deshacer: antes de cada clic o cambio se toma una foto de las bases. Si la acción deja
   // registro en el historial, esa foto queda en la pila y "Deshacer" la restaura.
   // La pila vive solo en memoria (se pierde al recargar) para no duplicar adjuntos pesados.
+  // 2.3.0: la foto ya no se saca en cada clic. Se guarda una "foto vigente" (undoBaseline) que se
+  // rehace en un momento libre del navegador después de cada cambio (save/render o escritura); el clic
+  // solo la toma. Las imágenes van como referencia corta (ERMStorage.compactJson), no copiadas.
   const UNDO_BRANCHES = ['scenario', 'quote', 'database', 'contacts', 'orders', 'inventory', 'expenses', 'attendance', 'finance'];
   const UNDO_LIMIT = 15;
   const undoStack = [];
   let preActionSnapshot = null;
 
-  function captureUndoSnapshot() {
+  let undoBaseline = null;
+  let undoBaselineStale = true;
+  let undoIdleHandle = null;
+
+  function takeUndoBaseline() {
     try {
-      preActionSnapshot = JSON.stringify(UNDO_BRANCHES.reduce((acc, key) => { acc[key] = state[key]; return acc; }, {}));
+      undoBaseline = window.ERMStorage.compactJson(UNDO_BRANCHES.reduce((acc, key) => { acc[key] = state[key]; return acc; }, {}));
+      undoBaselineStale = false;
     } catch (error) {
-      preActionSnapshot = null;
+      undoBaseline = null;
+      undoBaselineStale = true;
     }
+  }
+
+  function markUndoBaselineStale() {
+    undoBaselineStale = true;
+    if (undoIdleHandle) return;
+    const run = () => {
+      undoIdleHandle = null;
+      if (undoBaselineStale) takeUndoBaseline();
+    };
+    undoIdleHandle = typeof window.requestIdleCallback === 'function'
+      ? window.requestIdleCallback(run, { timeout: 1500 })
+      : window.setTimeout(run, 300);
+  }
+
+  function captureUndoSnapshot() {
+    // Si hubo un cambio y aún no se rehízo la foto (clic muy rápido), se saca ahora.
+    if (undoBaselineStale || !undoBaseline) takeUndoBaseline();
+    preActionSnapshot = undoBaseline;
   }
 
   function undoLastAction() {
     const last = undoStack.pop();
     if (!last) return;
-    const snapshot = JSON.parse(last.snapshot);
+    const snapshot = window.ERMStorage.expandJson(last.snapshot);
     UNDO_BRANCHES.forEach((key) => { if (snapshot[key] !== undefined) state[key] = snapshot[key]; });
     // Fichas abiertas podrían apuntar a registros que ya no existen.
     state.ui.editingMaterialId = null;
@@ -3420,20 +3398,20 @@ Objetivo
 
     const rows = mapping[moduleKey] || [];
     if (!rows.length) {
-      window.alert('No hay información de guardado para este módulo.');
+      notify('No hay información de guardado para este módulo.');
       return;
     }
 
     const pending = rows.filter(([, stamp]) => !stamp).map(([label]) => label);
     if (pending.length) {
-      window.alert(`Botón de guardado: pendiente en ${pending.join(', ')}.`);
+      notify(`Botón de guardado: pendiente en ${pending.join(', ')}.`);
       return;
     }
 
     const detail = rows
       .map(([label, stamp]) => `${label}: ${formatBaseStatus(stamp)}`)
       .join('\n');
-    window.alert(`Botón de guardado: todo actualizado correctamente.\n\n${detail}`);
+    notify(`Botón de guardado: todo actualizado correctamente.\n\n${detail}`);
   }
 
   function renderSaveFeedbackInner(slotKey) {
@@ -3514,8 +3492,6 @@ Objetivo
     refs.notesPanelDrag = document.getElementById('notes-panel-drag');
     refs.footerAppVersion = document.getElementById('footer-app-version');
     refs.themeToggleBtn = document.getElementById('theme-toggle-btn');
-    refs.aiBriefModal = document.getElementById('ai-brief-modal');
-    refs.aiBriefContent = document.getElementById('ai-brief-content');
     refs.attendanceRecordModal = document.getElementById('attendance-record-modal');
     refs.attendanceRecordModalBody = document.getElementById('attendance-record-modal-body');
     refs.pickerModal = document.getElementById('picker-modal');
@@ -3654,7 +3630,7 @@ Objetivo
       stampBaseUpdate('finance');
       window.ERMStorage.save(state);
       render();
-      window.alert(`Migración de adjuntos completada: ${migratedCount} documento(s) convertidos al sistema unificado.`);
+      notify(`Migración de adjuntos completada: ${migratedCount} documento(s) convertidos al sistema unificado.`);
       return;
     }
 
@@ -3675,6 +3651,9 @@ Objetivo
       captureUndoSnapshot();
     }, true);
     document.addEventListener('change', captureUndoSnapshot, true);
+    // Cualquier cambio guardado o escrito deja la foto de Deshacer desactualizada.
+    window.ERMStorage.onChange(markUndoBaselineStale);
+    document.addEventListener('input', markUndoBaselineStale, true);
 
     document.addEventListener('click', async (event) => {
       if (event.target.closest('[data-action="toggle-new-menu"]')) {
@@ -3712,8 +3691,8 @@ Objetivo
       if (clickedEditable && !actionBtn.matches('button, a')) return;
 
       if (action === 'save-state') {
-        window.ERMStorage.save(state);
-        window.alert('Datos guardados en este navegador.');
+        window.ERMStorage.save(state, { immediate: true });
+        notify('Datos guardados en este navegador.');
       }
 
       if (action === 'open-notes') {
@@ -3747,21 +3726,6 @@ Objetivo
 
       if (action === 'close-calculator') {
         closeCalculatorModal();
-        return;
-      }
-
-      if (action === 'open-ai-brief') {
-        openAiBriefModal();
-        return;
-      }
-
-      if (action === 'close-ai-brief') {
-        closeAiBriefModal();
-        return;
-      }
-
-      if (action === 'copy-ai-brief') {
-        copyAiBriefToClipboard();
         return;
       }
 
@@ -3806,7 +3770,7 @@ Objetivo
         state.ui.lastScenarioSavedAt = new Date().toLocaleString('es-CL');
         stampBaseUpdate('scenario');
         window.ERMStorage.save(state);
-        window.alert('Escenario guardado. El presupuestador y el resto de la app usarán esta base activa.');
+        notify('Escenario guardado. El presupuestador y el resto de la app usarán esta base activa.');
         render();
       }
 
@@ -3928,7 +3892,7 @@ Objetivo
       }
 
       if (action === 'delete-expense-card') {
-        if (!confirmSafe('¿Quieres eliminar esta card de gasto?')) return;
+        if (!await confirmSafe('¿Quieres eliminar esta card de gasto?')) return;
         const cardId = actionBtn.dataset.id || state.ui.selectedExpenseId;
         state.expenses.cards = (state.expenses.cards || []).filter((card) => card.id !== cardId);
         state.ui.selectedExpenseId = state.expenses.cards[0]?.id || null;
@@ -4119,7 +4083,7 @@ Objetivo
       }
 
       if (action === 'clear-fixed-costs') {
-        if (!confirmSafe('¿Quieres limpiar todos los costos fijos e indirectos de esta tabla?')) return;
+        if (!await confirmSafe('¿Quieres limpiar todos los costos fijos e indirectos de esta tabla?')) return;
         state.scenario.fixedCosts = [];
         render();
       }
@@ -4137,7 +4101,7 @@ Objetivo
       }
 
       if (action === 'clear-employees') {
-        if (!confirmSafe('¿Quieres limpiar toda la tabla de equipo y sueldos?')) return;
+        if (!await confirmSafe('¿Quieres limpiar toda la tabla de equipo y sueldos?')) return;
         state.scenario.employees = [];
         render();
       }
@@ -4149,7 +4113,7 @@ Objetivo
         const description = String(descriptionInput?.value || '').trim().slice(0, 220);
 
         if (!title) {
-          window.alert('Escribe un título para el objetivo personal.');
+          notify('Escribe un título para el objetivo personal.');
           return;
         }
 
@@ -4195,7 +4159,7 @@ Objetivo
       if (action === 'delete-scenario-goal') {
         const goalId = actionBtn.dataset.id || '';
         if (!goalId) return;
-        if (!confirmSafe('¿Eliminar este objetivo personal?')) return;
+        if (!await confirmSafe('¿Eliminar este objetivo personal?')) return;
         state.scenario.personalGoals = (state.scenario.personalGoals || []).filter((item) => item.id !== goalId);
         if (state.ui.scenarioGoalEditingId === goalId) {
           state.ui.scenarioGoalEditingId = null;
@@ -4266,7 +4230,7 @@ Objetivo
       }
 
       if (action === 'clear-material-lines') {
-        if (!confirmSafe('¿Quieres limpiar todos los insumos de esta tabla?')) return;
+        if (!await confirmSafe('¿Quieres limpiar todos los insumos de esta tabla?')) return;
         state.quote.materials = [];
         render();
       }
@@ -4341,7 +4305,7 @@ Objetivo
       }
 
       if (action === 'clear-labor-lines') {
-        if (!confirmSafe('¿Quieres limpiar toda la tabla de mano de obra?')) return;
+        if (!await confirmSafe('¿Quieres limpiar toda la tabla de mano de obra?')) return;
         state.quote.labor = [];
         render();
       }
@@ -4381,7 +4345,7 @@ Objetivo
       }
 
       if (action === 'delete-contact') {
-        if (!confirmSafe('¿Quieres eliminar este cliente de tu módulo de contactos?')) {
+        if (!await confirmSafe('¿Quieres eliminar este cliente de tu módulo de contactos?')) {
           return;
         }
         state.contacts = state.contacts.filter((item) => item.id !== actionBtn.dataset.id);
@@ -4409,7 +4373,7 @@ Objetivo
           .filter((entry) => entry.count)
           .map((entry) => `${entry.src.label}: ${entry.count}`)
           .join(' · ');
-        if (!confirmSafe(`Asignar el origen a ${targets.length} cliente${targets.length === 1 ? '' : 's'} según lo que dicen sus comentarios (${summary})? Los comentarios no se borran y puedes deshacerlo.`)) return;
+        if (!await confirmSafe(`Asignar el origen a ${targets.length} cliente${targets.length === 1 ? '' : 's'} según lo que dicen sus comentarios (${summary})? Los comentarios no se borran y puedes deshacerlo.`)) return;
         targets.forEach(({ item, guess }) => { item.source = guess; });
         stampBaseUpdate('contacts', { silent: true });
         logActivity(`Origen asignado desde comentarios: ${targets.length} cliente${targets.length === 1 ? '' : 's'}`);
@@ -4431,7 +4395,7 @@ Objetivo
       }
 
       if (action === 'clear-contact-form') {
-        if (!confirmSafe('¿Quieres limpiar la ficha del cliente y volver a los valores por defecto?')) return;
+        if (!await confirmSafe('¿Quieres limpiar la ficha del cliente y volver a los valores por defecto?')) return;
         state.ui.editingContactId = null;
         state.ui.contactDraft = null;
         state.ui.contactFormOpen = true;
@@ -4559,14 +4523,14 @@ Objetivo
       }
 
       if (action === 'clear-quote-form') {
-        if (!confirmSafe('¿Quieres limpiar todo el presupuestador y volver a sus valores por defecto?')) return;
+        if (!await confirmSafe('¿Quieres limpiar todo el presupuestador y volver a sus valores por defecto?')) return;
         state.quote = createFreshQuote();
         state.ui.editingOrderId = null;
         render();
       }
 
       if (action === 'clear-logistics') {
-        if (!confirmSafe('¿Quieres limpiar la logística y volver a Retiro en taller?')) return;
+        if (!await confirmSafe('¿Quieres limpiar la logística y volver a Retiro en taller?')) return;
         state.quote.logistics = JSON.parse(JSON.stringify(window.ERMDefaults.quote.logistics));
         render();
       }
@@ -4595,7 +4559,7 @@ Objetivo
       if (action === 'clear-order-photo') {
         const order = findOrderById(actionBtn.dataset.orderId || '');
         if (!order?.quote?.productImage) return;
-        if (!window.confirm('¿Quitar la foto del producto de esta OT?')) return;
+        if (!await confirmSafe('¿Quitar la foto del producto de esta OT?')) return;
         order.quote.productImage = null;
         stampBaseUpdate('orders');
         render();
@@ -4681,8 +4645,8 @@ Objetivo
         const url = normalizeLinkUrl(document.getElementById('link-url')?.value);
         const group = String(document.getElementById('link-group')?.value || '').trim() || 'General';
         const pinned = Boolean(document.getElementById('link-pinned')?.checked);
-        if (!name) { window.alert('Escribe un nombre para el enlace.'); return; }
-        if (!url) { window.alert('La dirección debe ser una página web (http o https).'); return; }
+        if (!name) { notify('Escribe un nombre para el enlace.'); return; }
+        if (!url) { notify('La dirección debe ser una página web (http o https).'); return; }
         state.scenario.links = getLinks();
         const current = state.scenario.links.find((link) => link.id === state.ui.editingLinkId);
         if (current) Object.assign(current, { name, url, group, pinned });
@@ -4709,7 +4673,7 @@ Objetivo
 
       if (action === 'delete-link') {
         const link = getLinks().find((item) => item.id === actionBtn.dataset.id);
-        if (!link || !confirmSafe(`¿Eliminar el enlace "${link.name}"?`)) return;
+        if (!link || !await confirmSafe(`¿Eliminar el enlace "${link.name}"?`)) return;
         state.scenario.links = getLinks().filter((item) => item.id !== link.id);
         if (state.ui.editingLinkId === link.id) state.ui.editingLinkId = null;
         stampBaseUpdate('scenario', { silent: true });
@@ -4838,13 +4802,13 @@ Objetivo
       if (action === 'delete-order-system') {
         const orderId = actionBtn.dataset.id || '';
         if (!orderId) return;
-        if (!confirmSafe('¿Quieres borrar esta OT del panel? Esta acción no se puede deshacer.')) {
+        if (!await confirmSafe('¿Quieres borrar esta OT del panel? Esta acción no se puede deshacer.')) {
           return;
         }
         const beforeCount = (state.orders || []).length;
         state.orders = (state.orders || []).filter((item) => !idsEqual(item.id, orderId));
         if ((state.orders || []).length === beforeCount) {
-          window.alert('No se pudo eliminar la OT seleccionada del panel.');
+          notify('No se pudo eliminar la OT seleccionada del panel.');
           return;
         }
         if (idsEqual(state.ui.selectedOrderId, orderId)) {
@@ -4890,7 +4854,7 @@ Objetivo
       }
 
       if (action === 'apply-new-pricing-rule') {
-        if (!window.confirm('¿Recalcular esta OT con la regla nueva? Los insumos toman su costo actual de la base (boleta / factura). El cálculo original se guarda y puedes volver a él desde el Panel OT.')) return;
+        if (!await confirmSafe('¿Recalcular esta OT con la regla nueva? Los insumos toman su costo actual de la base (boleta / factura). El cálculo original se guarda y puedes volver a él desde el Panel OT.')) return;
         (state.quote.materials || []).forEach((line) => { delete line.unitCostSnapshot; });
         state.quote.pricingRuleVersion = window.ERMCalc.PRICING_RULE_VERSION;
         state.quote.costBasis = 'neto';
@@ -4908,7 +4872,7 @@ Objetivo
       if (action === 'restore-original-pricing') {
         const record = findOrderById(actionBtn.dataset.id);
         if (!record?.originalQuoteSummary) return;
-        if (!window.confirm('¿Volver al cálculo original de esta OT (regla antigua)? Se descarta el recálculo con la regla nueva.')) return;
+        if (!await confirmSafe('¿Volver al cálculo original de esta OT (regla antigua)? Se descarta el recálculo con la regla nueva.')) return;
         record.quote = record.originalQuote || record.quote;
         record.quoteSummary = record.originalQuoteSummary;
         if (record.originalScenarioSnapshot) record.scenarioSnapshot = record.originalScenarioSnapshot;
@@ -4992,7 +4956,7 @@ Objetivo
       }
 
       if (action === 'delete-product-type') {
-        if (!confirmSafe('¿Eliminar este tipo de producto?')) return;
+        if (!await confirmSafe('¿Eliminar este tipo de producto?')) return;
         const removingId = actionBtn.dataset.id;
         const removing = state.database.productTypes.find((item) => item.id === removingId);
         state.database.productTypes = state.database.productTypes.filter((item) => item.id !== removingId);
@@ -5049,7 +5013,7 @@ Objetivo
       }
 
       if (action === 'delete-external-resource') {
-        if (!confirmSafe('¿Eliminar este registro de ayuda externa?')) return;
+        if (!await confirmSafe('¿Eliminar este registro de ayuda externa?')) return;
         const resourceId = actionBtn.dataset.id;
         state.database.externalResources = state.database.externalResources.filter((item) => item.id !== resourceId);
         state.quote.labor = state.quote.labor.map((item) => (item.employeeId === resourceId ? { ...item, employeeId: '', rate: 0 } : item));
@@ -5082,17 +5046,17 @@ Objetivo
         const baseKey = actionBtn.dataset.baseKey || '';
         if (!baseKey || baseKey === 'inventoryCompany') return;
         const baseName = baseLabels[baseKey] || 'Base';
-        const confirmed = confirmSafe(`¿Eliminar completamente ${baseName} del sistema? Esta acción no se puede deshacer.`);
+        const confirmed = await confirmSafe(`¿Eliminar completamente ${baseName} del sistema? Esta acción no se puede deshacer.`);
         if (!confirmed) return;
         clearBaseData(baseKey);
         window.ERMStorage.save(state);
-        window.alert(`${baseName} eliminada correctamente.`);
+        notify(`${baseName} eliminada correctamente.`);
         render();
         return;
       }
 
       if (action === 'delete-all-bases') {
-        const confirmed = confirmSafe('¿Eliminar TODAS las bases de la app? Esta acción no se puede deshacer.');
+        const confirmed = await confirmSafe('¿Eliminar TODAS las bases de la app? Esta acción no se puede deshacer.');
         if (!confirmed) return;
         [
           'scenario',
@@ -5107,7 +5071,7 @@ Objetivo
           'finance'
         ].forEach((key) => clearBaseData(key));
         window.ERMStorage.save(state);
-        window.alert('Todas las bases fueron eliminadas correctamente.');
+        notify('Todas las bases fueron eliminadas correctamente.');
         render();
         return;
       }
@@ -5131,7 +5095,7 @@ Objetivo
       if (action === 'start-machine-timer') {
         const machine = String(document.getElementById('machine-name')?.value || '').trim();
         const orderId = String(document.getElementById('machine-order')?.value || '');
-        if (!machine) { window.alert('Escribe qué máquina vas a cronometrar (por ejemplo: Láser CO2).'); return; }
+        if (!machine) { notify('Escribe qué máquina vas a cronometrar (por ejemplo: Láser CO2).'); return; }
         state.attendance.machineTimers = normalizeMachineTimers(state.attendance.machineTimers);
         state.attendance.machineTimers.push({ id: uid('mach'), machine, orderId, startAt: new Date().toISOString() });
         state.ui.lastMachineName = machine;
@@ -5156,7 +5120,7 @@ Objetivo
       }
 
       if (action === 'delete-machine-record') {
-        if (!confirmSafe('¿Eliminar este registro de máquina?')) return;
+        if (!await confirmSafe('¿Eliminar este registro de máquina?')) return;
         state.attendance.machineRecords = normalizeMachineRecords(state.attendance.machineRecords).filter((item) => item.id !== actionBtn.dataset.id);
         stampBaseUpdate('attendance', { silent: true });
         logActivity('Registro de máquina eliminado');
@@ -5174,12 +5138,12 @@ Objetivo
         const nowIso = new Date().toISOString();
 
         if (state.attendance.activeSession) {
-          window.alert('Ya existe un turno activo. Marca salida antes de iniciar uno nuevo.');
+          notify('Ya existe un turno activo. Marca salida antes de iniciar uno nuevo.');
           return;
         }
 
         if (!employee) {
-          window.alert('Selecciona un empleado para registrar la hora de entrada.');
+          notify('Selecciona un empleado para registrar la hora de entrada.');
           return;
         }
 
@@ -5210,7 +5174,7 @@ Objetivo
       if (action === 'toggle-attendance-pause') {
         const activeSession = state.attendance?.activeSession;
         if (!activeSession) {
-          window.alert('No hay un turno activo para pausar o reanudar.');
+          notify('No hay un turno activo para pausar o reanudar.');
           return;
         }
 
@@ -5255,7 +5219,7 @@ Objetivo
       if (action === 'check-out-attendance') {
         const activeSession = state.attendance.activeSession;
         if (!activeSession) {
-          window.alert('No hay un turno activo para marcar salida.');
+          notify('No hay un turno activo para marcar salida.');
           return;
         }
 
@@ -5263,7 +5227,7 @@ Objetivo
         const checkOutMs = new Date(checkOutAt).getTime();
         const checkInMs = new Date(activeSession.checkInAt || '').getTime();
         if (Number.isNaN(checkOutMs) || Number.isNaN(checkInMs)) {
-          window.alert('No se pudo calcular correctamente la duración del turno.');
+          notify('No se pudo calcular correctamente la duración del turno.');
           return;
         }
 
@@ -5358,19 +5322,19 @@ Objetivo
         const comments = String(document.getElementById('attendance-edit-comments')?.value || '').trim();
 
         if (!employeeName || !dateValue || !checkInTime || !checkOutTime) {
-          window.alert('Completa fecha, empleado, hora de entrada y hora de salida para guardar.');
+          notify('Completa fecha, empleado, hora de entrada y hora de salida para guardar.');
           return;
         }
 
         const checkInAt = buildAttendanceIso(dateValue, checkInTime);
         const checkOutAt = buildAttendanceIso(dateValue, checkOutTime);
         if (!checkInAt || !checkOutAt) {
-          window.alert('No se pudo interpretar la fecha u hora ingresada.');
+          notify('No se pudo interpretar la fecha u hora ingresada.');
           return;
         }
 
         if (!(new Date(checkOutAt).getTime() > new Date(checkInAt).getTime())) {
-          window.alert('La hora de salida debe ser posterior a la hora de entrada.');
+          notify('La hora de salida debe ser posterior a la hora de entrada.');
           return;
         }
 
@@ -5399,7 +5363,7 @@ Objetivo
       if (action === 'delete-attendance-record') {
         const recordId = actionBtn.dataset.id;
         if (!recordId) return;
-        if (!confirmSafe('¿Eliminar este registro de asistencia?')) return;
+        if (!await confirmSafe('¿Eliminar este registro de asistencia?')) return;
         closeAttendanceRecordModal();
         state.attendance.records = (state.attendance.records || []).filter((item) => item.id !== recordId);
         if (state.ui.attendanceEditingId === recordId) state.ui.attendanceEditingId = null;
@@ -5414,6 +5378,16 @@ Objetivo
         baseKeys.forEach((key) => stampBaseUpdate(key, { silent: true }));
         logActivity('Se guardaron todas las bases de datos', { undoable: false });
         triggerSaveFeedback('backup', null);
+        window.ERMStorage.save(state, { immediate: true });
+        if (window.ERMSync?.flushNow) {
+          notify('Guardando y sincronizando las bases…', { tone: 'info', duration: 2500 });
+          const synced = await window.ERMSync.flushNow();
+          notify(synced
+            ? 'Todas las bases quedaron guardadas y sincronizadas en la nube.'
+            : 'Las bases quedaron guardadas en este equipo, pero aún no se sincronizan (sin conexión). Se reintentará solo.', { tone: synced ? 'ok' : 'warn' });
+        } else {
+          notify('Todas las bases quedaron guardadas en este navegador.', { tone: 'ok' });
+        }
       }
 
       if (action === 'export-scenario-base') {
@@ -5471,7 +5445,7 @@ Objetivo
         const html = buildFinancePrintHTML(allEntries, initialBalance, openingIvaCredit);
         const win = window.open('', '_blank');
         if (!win) {
-          window.alert('El navegador bloqueó la ventana emergente. Permite ventanas emergentes para esta app e intenta de nuevo.');
+          notify('El navegador bloqueó la ventana emergente. Permite ventanas emergentes para esta app e intenta de nuevo.');
           return;
         }
         win.document.write(html);
@@ -5527,15 +5501,15 @@ Objetivo
         const docFolio = String(document.getElementById('fin-doc-folio')?.value || '').trim();
 
         if (!date) {
-          window.alert('Ingresa la fecha del movimiento.');
+          notify('Ingresa la fecha del movimiento.');
           return;
         }
         if (income === 0 && expense === 0) {
-          window.alert('Ingresa un ingreso o egreso distinto de cero.');
+          notify('Ingresa un ingreso o egreso distinto de cero.');
           return;
         }
         if (category === 'Salida General' && !resolvedGastoType) {
-          window.alert('Ingresa el tipo manual para Salida General.');
+          notify('Ingresa el tipo manual para Salida General.');
           return;
         }
 
@@ -5544,7 +5518,7 @@ Objetivo
           || (category === 'Materiales' && matItemName ? matItemName : '')
           || (category === 'Salida General' ? resolvedGastoType : '');
         if (!resolvedTitle) {
-          window.alert('Ingresa un título para el movimiento.');
+          notify('Ingresa un título para el movimiento.');
           return;
         }
         const resolvedOrderId = category === 'Ventas' ? orderId
@@ -5665,15 +5639,15 @@ Objetivo
         const ivaIncluded = Boolean(document.getElementById('edit-fin-iva-included')?.checked);
 
         if (!date) {
-          window.alert('Ingresa la fecha del movimiento.');
+          notify('Ingresa la fecha del movimiento.');
           return;
         }
         if (income === 0 && expense === 0) {
-          window.alert('Ingresa un ingreso o egreso distinto de cero.');
+          notify('Ingresa un ingreso o egreso distinto de cero.');
           return;
         }
         if (!title) {
-          window.alert('Ingresa un título para el movimiento.');
+          notify('Ingresa un título para el movimiento.');
           return;
         }
 
@@ -5700,7 +5674,7 @@ Objetivo
         const entryId = actionBtn.dataset.id;
         const entry = (state.finance?.entries || []).find((e) => e.id === entryId);
         const label = entry ? `"${entry.title || entry.date}"` : 'este movimiento';
-        if (!confirmSafe(`¿Eliminar ${label}? Esta acción no se puede deshacer.`)) return;
+        if (!await confirmSafe(`¿Eliminar ${label}? Esta acción no se puede deshacer.`)) return;
         state.finance.entries = (state.finance.entries || []).filter((e) => e.id !== entryId);
         if (state.ui.editingFinanceId === entryId) state.ui.editingFinanceId = null;
         stampBaseUpdate('finance');
@@ -5751,7 +5725,7 @@ Objetivo
         state.finance = state.finance || { initialBalance: 0, ivaCreditBalance: 0, entries: [] };
         const date = String(document.getElementById('finance-reconcile-date')?.value || '').trim();
         const rawBank = String(document.getElementById('finance-reconcile-bank')?.value || '').trim();
-        if (!date || !rawBank) { window.alert('Ingresa la fecha y el saldo real del banco.'); return; }
+        if (!date || !rawBank) { notify('Ingresa la fecha y el saldo real del banco.'); return; }
         const bankBalance = parseClpNumber(rawBank);
         // Saldo de la app al cierre de esa fecha (incluye los movimientos de ese mismo día).
         const appBalance = (Number(state.finance.initialBalance) || 0) + (state.finance.entries || [])
@@ -5765,7 +5739,7 @@ Objetivo
             : `Se creará un ajuste de cuadre de ${diff > 0 ? '+' : '−'}${formatCurrency(Math.abs(diff))} (${diff > 0 ? 'ingresos' : 'egresos'} sin clasificar).`)
           + (later ? `\n\nOjo: hay ${later} movimiento(s) con fecha posterior; seguirán sumando después del cuadre.` : '')
           + '\n\n¿Continuar?';
-        if (!confirmSafe(message)) return;
+        if (!await confirmSafe(message)) return;
         const entry = createFinanceEntry({
           date,
           category: FINANCE_ADJUST_CATEGORY,
@@ -5787,7 +5761,7 @@ Objetivo
         const entry = (state.finance?.entries || []).find((e) => e.id === actionBtn.dataset.id);
         if (!item || !entry) return;
         const diff = Math.round(item.bankBalance - item.appBalanceBefore);
-        if (!confirmSafe(`El ajuste del ${formatFinanceDate(entry.date)} pasará de ${formatCurrency(item.amount)} a ${formatCurrency(diff)} para que la app vuelva a calzar con el banco (${formatCurrency(item.bankBalance)}). ¿Continuar?`)) return;
+        if (!await confirmSafe(`El ajuste del ${formatFinanceDate(entry.date)} pasará de ${formatCurrency(item.amount)} a ${formatCurrency(diff)} para que la app vuelva a calzar con el banco (${formatCurrency(item.bankBalance)}). ¿Continuar?`)) return;
         setFinanceAdjustmentAmount(entry, diff);
         entry.detail = `Saldo del banco ${formatCurrency(item.bankBalance)} · la app tenía ${formatCurrency(item.appBalanceBefore)}`;
         stampBaseUpdate('finance', { silent: true });
@@ -5959,7 +5933,7 @@ Objetivo
 
       if (action === 'delete-wish-item') {
         const item = getSelectedWishItem();
-        if (!item || !confirmSafe(`¿Quitar "${item.name}" de la lista de compras?`)) return;
+        if (!item || !await confirmSafe(`¿Quitar "${item.name}" de la lista de compras?`)) return;
         state.inventory.wishItems = state.inventory.wishItems.filter((wish) => wish.id !== item.id);
         state.ui.selectedWishId = state.inventory.wishItems[0]?.id || null;
         stampBaseUpdate('desired', { silent: true });
@@ -5973,7 +5947,7 @@ Objetivo
         const item = collectWishForm();
         if (!item) return;
         const best = getBestWishOffer(item);
-        if (!confirmSafe(`¿Registrar la compra de "${item.name}"${best ? ` en ${best.store || 'la mejor oferta'} por ${formatCurrency(best.price)}` : ''}? Pasará a Equipos del taller.`)) return;
+        if (!await confirmSafe(`¿Registrar la compra de "${item.name}"${best ? ` en ${best.store || 'la mejor oferta'} por ${formatCurrency(best.price)}` : ''}? Pasará a Equipos del taller.`)) return;
         const today = toLocalDateValue(new Date());
         state.inventory.desiredItems = state.inventory.desiredItems || [];
         state.inventory.desiredItems.unshift(normalizeDesiredItem({ name: item.name, status: 'Nuevo', purchaseDate: today, supplier: best?.store || '', cost: best?.price || 0, notes: item.why }));
@@ -6002,7 +5976,7 @@ Objetivo
       }
 
       if (action === 'delete-desired-item') {
-        if (!confirmSafe('¿Eliminar este equipo del inventario?')) return;
+        if (!await confirmSafe('¿Eliminar este equipo del inventario?')) return;
         const desiredId = actionBtn.dataset.id;
         state.inventory.desiredItems = (state.inventory.desiredItems || []).filter((item) => item.id !== desiredId);
         if (state.ui.editingDesiredId === desiredId) {
@@ -6103,7 +6077,7 @@ Objetivo
       }
 
       if (action === 'delete-material') {
-        if (!confirmSafe('¿Estás seguro de que quieres eliminar este registro de la base de datos interna?')) {
+        if (!await confirmSafe('¿Estás seguro de que quieres eliminar este registro de la base de datos interna?')) {
           return;
         }
         state.database.materials = state.database.materials.filter((item) => item.id !== actionBtn.dataset.id);
@@ -6301,14 +6275,14 @@ Objetivo
       if (!file || !order) return;
       const type = String(file.type || '');
       if (!type.startsWith('image/') && type !== 'video/webm') {
-        window.alert('Solo se permiten imágenes (WebP, JPG, PNG) o video WebM para la foto del producto.');
+        notify('Solo se permiten imágenes (WebP, JPG, PNG) o video WebM para la foto del producto.');
         return;
       }
       try {
         const { dataUrl, mimeType } = await readOrderProductImage(file);
         const sizeKb = Math.round((dataUrl.length * 3) / 4 / 1024);
         if (sizeKb > 4 * 1024) {
-          window.alert('La foto supera el límite de 4 MB. Usa un archivo más liviano.');
+          notify('La foto supera el límite de 4 MB. Usa un archivo más liviano.');
           return;
         }
         if (!order.quote) order.quote = {};
@@ -6317,7 +6291,7 @@ Objetivo
         render();
       } catch (error) {
         console.error(error);
-        window.alert('No se pudo cargar la foto del producto.');
+        notify('No se pudo cargar la foto del producto.');
       }
     });
 
@@ -6363,7 +6337,7 @@ Objetivo
       target.blur();
     });
 
-    document.addEventListener('change', (event) => {
+    document.addEventListener('change', async (event) => {
       const target = event.target;
 
       if (target.id === 'material-image') {
@@ -6498,7 +6472,7 @@ Objetivo
             (Array.isArray(entry?.attachments) && entry.attachments.length > 0) ||
             entry?.pdfDataUrl
           ));
-          if (wouldLoseData && !window.confirm(`Cambiar el período descartará ${entriesToDrop.length} cuota(s) que ya tienen montos, comprobantes o estado de pago cargados. ¿Deseas continuar?`)) {
+          if (wouldLoseData && !await confirmSafe(`Cambiar el período descartará ${entriesToDrop.length} cuota(s) que ya tienen montos, comprobantes o estado de pago cargados. ¿Deseas continuar?`)) {
             render();
             return;
           }
@@ -7032,22 +7006,6 @@ Objetivo
     `;
   }
 
-  function openAiBriefModal() {
-    if (!refs.aiBriefModal) return;
-    refs.aiBriefModal.classList.remove('is-hidden');
-    refs.aiBriefModal.setAttribute('aria-hidden', 'false');
-    if (refs.aiBriefContent) {
-      refs.aiBriefContent.value = AI_PROJECT_CONTEXT_TEXT;
-      refs.aiBriefContent.scrollTop = 0;
-    }
-  }
-
-  function closeAiBriefModal() {
-    if (!refs.aiBriefModal) return;
-    refs.aiBriefModal.classList.add('is-hidden');
-    refs.aiBriefModal.setAttribute('aria-hidden', 'true');
-  }
-
   function openAttendanceRecordModal(recordId) {
     const record = getAttendanceRecordById(recordId);
     if (!record || !refs.attendanceRecordModal || !refs.attendanceRecordModalBody) return;
@@ -7105,7 +7063,7 @@ Objetivo
     const listHtml = groups.length
       ? groups.map((group) => `
         <button type="button" class="custom-dropdown-option ${group === currentGroup ? 'active' : ''}" data-action="select-material-group" data-row-id="${rowId}" data-group="${sanitize(group)}">
-          <span class="option-name">${sanitize(group)}</span>
+          <span class="option-name">${renderGroupTag(group)}</span>
         </button>
       `).join('')
       : '<div class="empty-option">No hay grupos disponibles.</div>';
@@ -7233,15 +7191,6 @@ Objetivo
     }
 
     renderCalculatorDisplay();
-  }
-
-  async function copyAiBriefToClipboard() {
-    try {
-      await navigator.clipboard.writeText(AI_PROJECT_CONTEXT_TEXT);
-      window.alert('Base IA del proyecto copiado.');
-    } catch (error) {
-      window.alert('No se pudo copiar automáticamente. Puedes copiarlo manualmente desde el cuadro.');
-    }
   }
 
   function renderFooterMeta() {
@@ -7432,7 +7381,7 @@ Objetivo
     const needsExtraData = ['cm2', 'rendimiento'].includes(payload.calculationUnit) && payload.unitCost <= 0;
 
     if (!payload.group || !payload.name || !payload.calculationUnit || baseCost <= 0 || needsExtraData || !Number.isFinite(payload.unitCost)) {
-      window.alert('Completa grupo, nombre, costo y los datos requeridos por la unidad de cálculo.');
+      notify('Completa grupo, nombre, costo y los datos requeridos por la unidad de cálculo.');
       return;
     }
 
@@ -7459,13 +7408,13 @@ Objetivo
     const comments = String(draft.comments || '').trim();
 
     if (!name) {
-      window.alert('Ingresa un nombre para el tipo de producto.');
+      notify('Ingresa un nombre para el tipo de producto.');
       return;
     }
 
     const duplicate = (state.database.productTypes || []).find((item) => item.id !== state.ui.editingProductTypeId && item.name.toLowerCase() === name.toLowerCase());
     if (duplicate) {
-      window.alert('Ese tipo de producto ya existe.');
+      notify('Ese tipo de producto ya existe.');
       return;
     }
 
@@ -7506,7 +7455,7 @@ Objetivo
     const status = draft.status === 'Inactivo' ? 'Inactivo' : 'Activo';
 
     if (!name) {
-      window.alert('Ingresa un nombre para el proveedor.');
+      notify('Ingresa un nombre para el proveedor.');
       return;
     }
 
@@ -7543,7 +7492,7 @@ Objetivo
     const name = String(draft.name || '').trim();
 
     if (!name) {
-      window.alert('Ingresa el nombre del equipamiento.');
+      notify('Ingresa el nombre del equipamiento.');
       return;
     }
 
@@ -7597,17 +7546,17 @@ Objetivo
   function saveExpenseCardFromForm() {
     const draft = state.ui.expenseDraft ? createExpenseCard(state.ui.expenseDraft) : null;
     if (!draft) {
-      window.alert('No hay datos de gasto para guardar.');
+      notify('No hay datos de gasto para guardar.');
       return;
     }
 
     if (!String(draft.name || '').trim()) {
-      window.alert('Ingresa un nombre para la card de gasto.');
+      notify('Ingresa un nombre para la card de gasto.');
       return;
     }
 
     if (!String(draft.baseYear || '').trim()) {
-      window.alert('Ingresa el año base para la card.');
+      notify('Ingresa el año base para la card.');
       return;
     }
 
@@ -7676,7 +7625,7 @@ Objetivo
       const parsed = JSON.parse(text);
       const finance = parsed?.finance;
       if (!finance || typeof finance !== 'object') {
-        window.alert('El archivo no contiene una base de finanzas válida.');
+        notify('El archivo no contiene una base de finanzas válida.');
         return;
       }
       state.finance = state.finance || { initialBalance: 0, entries: [] };
@@ -7695,10 +7644,10 @@ Objetivo
       state.ui.financeDraft = null;
       stampBaseUpdate('finance');
       render();
-      window.alert(`Base de finanzas importada correctamente (${state.finance.entries.length} movimientos).`);
+      notify(`Base de finanzas importada correctamente (${state.finance.entries.length} movimientos).`);
     } catch (error) {
       console.error(error);
-      window.alert('No se pudo importar la base de finanzas.');
+      notify('No se pudo importar la base de finanzas.');
     }
   }
 
@@ -7708,7 +7657,7 @@ Objetivo
       const parsed = JSON.parse(text);
       const source = Array.isArray(parsed?.expenses) ? parsed.expenses : [];
       if (!source.length) {
-        window.alert('El archivo no contiene una base de gastos válida.');
+        notify('El archivo no contiene una base de gastos válida.');
         return;
       }
 
@@ -7717,10 +7666,10 @@ Objetivo
       state.ui.expenseDraft = state.expenses.cards[0] ? JSON.parse(JSON.stringify(state.expenses.cards[0])) : null;
       stampBaseUpdate('expenses');
       render();
-      window.alert(`Base de gastos importada correctamente (${state.expenses.cards.length} cards).`);
+      notify(`Base de gastos importada correctamente (${state.expenses.cards.length} cards).`);
     } catch (error) {
       console.error(error);
-      window.alert('No se pudo importar la base de gastos.');
+      notify('No se pudo importar la base de gastos.');
     }
   }
 
@@ -7730,7 +7679,7 @@ Objetivo
       const parsed = JSON.parse(text);
       const source = Array.isArray(parsed?.desiredItems) ? parsed.desiredItems : [];
       if (!source.length) {
-        window.alert('El archivo no contiene una base de equipamiento deseado válida.');
+        notify('El archivo no contiene una base de equipamiento deseado válida.');
         return;
       }
 
@@ -7739,10 +7688,10 @@ Objetivo
 
       stampBaseUpdate('desired');
       render();
-      window.alert(`Base de equipamiento deseado importada (${state.inventory.desiredItems.length} registros).`);
+      notify(`Base de equipamiento deseado importada (${state.inventory.desiredItems.length} registros).`);
     } catch (error) {
       console.error(error);
-      window.alert('No se pudo importar la base de equipamiento deseado.');
+      notify('No se pudo importar la base de equipamiento deseado.');
     }
   }
 
@@ -7752,7 +7701,7 @@ Objetivo
       const parsed = JSON.parse(text);
       const attendance = parsed?.attendance;
       if (!attendance || typeof attendance !== 'object') {
-        window.alert('El archivo no contiene una base de asistencia válida.');
+        notify('El archivo no contiene una base de asistencia válida.');
         return;
       }
 
@@ -7798,10 +7747,10 @@ Objetivo
       state.ui.attendanceEditingId = null;
       stampBaseUpdate('attendance');
       render();
-      window.alert(`Base de asistencia importada (${state.attendance.records.length} registros${state.attendance.activeSession ? ' y 1 turno activo' : ''}).`);
+      notify(`Base de asistencia importada (${state.attendance.records.length} registros${state.attendance.activeSession ? ' y 1 turno activo' : ''}).`);
     } catch (error) {
       console.error(error);
-      window.alert('No se pudo importar la base de asistencia.');
+      notify('No se pudo importar la base de asistencia.');
     }
   }
 
@@ -7871,7 +7820,7 @@ Objetivo
     };
 
     if (!payload.name) {
-      window.alert('Ingresa al menos el nombre del cliente para guardar la ficha.');
+      notify('Ingresa al menos el nombre del cliente para guardar la ficha.');
       return;
     }
 
@@ -7989,7 +7938,7 @@ Objetivo
     const missing = getOrderRequiredMissingFields();
     if (!missing.length) return false;
 
-    window.alert([
+    notify([
       `No se puede ${actionLabel} porque faltan campos obligatorios:`,
       ...missing.map((item) => `- ${item}`)
     ].join('\n'));
@@ -8033,7 +7982,7 @@ Objetivo
     state.quote = createFreshQuote();
     state.currentView = 'orders';
     stampBaseUpdate('orders');
-    window.alert(existingIndex >= 0 ? 'OT actualizada en el sistema.' : 'OT guardada en el sistema y sumada al Panel OT.');
+    notify(existingIndex >= 0 ? 'OT actualizada en el sistema.' : 'OT guardada en el sistema y sumada al Panel OT.');
     render();
   }
 
@@ -8112,11 +8061,11 @@ Objetivo
       state.currentView = 'orders';
       stampBaseUpdate('orders');
       render();
-      window.alert(`Base OT importada: ${added} OT agregadas y ${updated} actualizadas.${failed ? ` ${failed} archivo(s) no se pudieron leer.` : ''}`);
+      notify(`Base OT importada: ${added} OT agregadas y ${updated} actualizadas.${failed ? ` ${failed} archivo(s) no se pudieron leer.` : ''}`);
       return;
     }
 
-    window.alert('No se pudo importar la Base OT. Revisa que el JSON contenga una lista válida en "orders".');
+    notify('No se pudo importar la Base OT. Revisa que el JSON contenga una lista válida en "orders".');
   }
 
   async function importOrderFromFile(file) {
@@ -8181,7 +8130,7 @@ Objetivo
     }
 
     if (!entries.length) {
-      window.alert('No se encontraron OT en el archivo. Usa un JSON exportado desde el Presupuestador (OT individual) o la Base OT.');
+      notify('No se encontraron OT en el archivo. Usa un JSON exportado desde el Presupuestador (OT individual) o la Base OT.');
       return;
     }
 
@@ -8354,20 +8303,15 @@ Objetivo
     state.currentView = 'orders';
     stampBaseUpdate('orders');
     render();
-    window.alert(`Se sumaron ${added.length} OT al Panel OT.`);
+    notify(`Se sumaron ${added.length} OT al Panel OT.`);
   }
 
   // Crea una OT nueva a partir de otra: mismo contenido y cálculo, nuevo nombre y número,
   // estado reiniciado y sin adjuntos (boletas/facturas son de la OT original).
-  function duplicateOrder(orderId) {
+  async function duplicateOrder(orderId) {
     const source = findOrderById(orderId);
     if (!source) return;
-    let name;
-    try {
-      name = window.prompt('Nombre de la nueva OT:', `${source.orderTitle || 'OT'} (copia)`);
-    } catch (error) {
-      name = `${source.orderTitle || 'OT'} (copia)`;
-    }
+    const name = await window.ERMDialog.prompt('Nombre de la nueva OT:', `${source.orderTitle || 'OT'} (copia)`, { title: 'Duplicar OT', okLabel: 'Duplicar' });
     if (name === null) return;
     const orderTitle = String(name).trim() || `${source.orderTitle || 'OT'} (copia)`;
     const orderNumber = getNextOrderNumber();
@@ -8466,7 +8410,7 @@ Objetivo
   function loadOrderIntoQuote(orderId) {
     const record = findOrderById(orderId);
     if (!record?.quote) {
-      window.alert('No fue posible cargar esta OT en el presupuestador.');
+      notify('No fue posible cargar esta OT en el presupuestador.');
       return;
     }
 
@@ -8532,7 +8476,7 @@ Objetivo
 
     const jsPDFCtor = window.jspdf?.jsPDF;
     if (typeof jsPDFCtor !== 'function') {
-      window.alert('No se pudo inicializar el exportador PDF. Reinicia la app e intenta nuevamente.');
+      notify('No se pudo inicializar el exportador PDF. Reinicia la app e intenta nuevamente.');
       return;
     }
 
@@ -8812,14 +8756,16 @@ Objetivo
 
     sectionTitle('Resumen de costos');
     const pieceQuantity = Number(summary.pieceQuantity || 1);
+    // Peso de cada sección en el costo total de la OT.
+    const pdfShare = (amount) => ((summary.totalCost || 0) > 0 ? ` (${formatPercent((Number(amount) || 0) / summary.totalCost)})` : '');
     const kpis = [
-      ['Total insumos', formatCurrency(summary.materialsTotal || 0)],
-      ['Total mano de obra', formatCurrency(summary.laborTotal || 0)],
-      ['Total CIF', formatCurrency(summary.cifTotal || 0)],
+      ['Total insumos', `${formatCurrency(summary.materialsTotal || 0)}${pdfShare(summary.materialsTotal)}`],
+      ['Total mano de obra', `${formatCurrency(summary.laborTotal || 0)}${pdfShare(summary.laborTotal)}`],
+      ['Total CIF', `${formatCurrency(summary.cifTotal || 0)}${pdfShare(summary.cifTotal)}`],
       ['Costo promedio por unidad', formatCurrency(summary.unitCost || 0)],
       ['Unidades', String(pieceQuantity)],
       ['Subtotal produccion', formatCurrency(summary.productionCost || 0)],
-      ['Total logistica', formatCurrency(summary.logisticsTotal || 0)],
+      ['Total logistica', `${formatCurrency(summary.logisticsTotal || 0)}${pdfShare(summary.logisticsTotal)}`],
       ['Costo total OT', formatCurrency(summary.totalCost || 0)],
       ['Tiempo imputado', formatHoursMinutes(summary.totalLaborHours)],
       ['Tasa CIF/h', formatCurrency(summary.cifPerHourApplied ?? scenario.cifPerHour ?? 0)],
@@ -8998,14 +8944,14 @@ Objetivo
 
     const jsPDFCtor = window.jspdf?.jsPDF;
     if (typeof jsPDFCtor !== 'function') {
-      window.alert('No se pudo inicializar el exportador PDF. Reinicia la app e intenta nuevamente.');
+      notify('No se pudo inicializar el exportador PDF. Reinicia la app e intenta nuevamente.');
       return;
     }
 
     const logistics = state.quote.logistics || {};
     const mode = logistics.mode || 'retiro';
     if (mode === 'retiro' && !String(logistics.notes || '').trim()) {
-      window.alert('El retiro en taller no tiene comentarios, por lo que no hay datos para generar la etiqueta.');
+      notify('El retiro en taller no tiene comentarios, por lo que no hay datos para generar la etiqueta.');
       return;
     }
 
@@ -9269,7 +9215,7 @@ Objetivo
             await writable.write(JSON.stringify(entry.payload, null, 2));
             await writable.close();
           }
-          window.alert(`Respaldo separado completado en la carpeta seleccionada (${files.length} archivos).`);
+          notify(`Respaldo separado completado en la carpeta seleccionada (${files.length} archivos).`);
           return;
         }
       } catch (error) {
@@ -9281,12 +9227,12 @@ Objetivo
     files.forEach((entry) => {
       downloadBlobFile(new Blob([JSON.stringify(entry.payload, null, 2)], { type: 'application/json' }), entry.filename);
     });
-    window.alert(`Se descargaron todas las bases disponibles en archivos separados (${files.length} archivos).`);
+    notify(`Se descargaron todas las bases disponibles en archivos separados (${files.length} archivos).`);
   }
 
   async function exportAllBasesAsZip() {
     if (!window.JSZip) {
-      window.alert('No se pudo inicializar la libreria de compresion ZIP.');
+      notify('No se pudo inicializar la libreria de compresion ZIP.');
       return;
     }
 
@@ -9425,11 +9371,11 @@ Objetivo
 
       const saved = await downloadBlobFile(blob, zipName);
       if (!saved) return false;
-      window.alert(`Respaldo ZIP generado correctamente (${files.length} bases).`);
+      notify(`Respaldo ZIP generado correctamente (${files.length} bases).`);
       return true;
     } catch (error) {
       console.error(error);
-      window.alert('No se pudo generar el archivo ZIP de respaldo.');
+      notify('No se pudo generar el archivo ZIP de respaldo.');
       return false;
     }
   }
@@ -9457,7 +9403,7 @@ Objetivo
       `BASE_COMPLETA_${token}_ANDIAPP.json`
     );
     if (!saved) return false;
-    window.alert('Se descargó la BASE DE DATOS COMPLETA de la app en un solo archivo (incluye Inventario y todas las secciones).');
+    notify('Se descargó la BASE DE DATOS COMPLETA de la app en un solo archivo (incluye Inventario y todas las secciones).');
     return true;
   }
 
@@ -9471,7 +9417,7 @@ Objetivo
       }
     });
     try {
-      window.ERMStorage.save(state);
+      window.ERMStorage.save(state, { immediate: true });
       const normalized = window.ERMStorage.load();
       FULL_DB_BRANCHES.forEach((key) => {
         if (normalized[key] !== undefined) state[key] = normalized[key];
@@ -9489,7 +9435,7 @@ Objetivo
       const parsed = JSON.parse(text);
       const scenario = parsed?.scenario || parsed?.scenarioSnapshot || parsed;
       if (!scenario || typeof scenario !== 'object') {
-        window.alert('El archivo no corresponde a una base de escenario válida.');
+        notify('El archivo no corresponde a una base de escenario válida.');
         return;
       }
       state.scenario = {
@@ -9502,10 +9448,10 @@ Objetivo
       };
       stampBaseUpdate('scenario');
       render();
-      window.alert('Base de escenario importada correctamente.');
+      notify('Base de escenario importada correctamente.');
     } catch (error) {
       console.error(error);
-      window.alert('No se pudo importar la base de escenario.');
+      notify('No se pudo importar la base de escenario.');
     }
   }
 
@@ -9840,7 +9786,7 @@ Objetivo
     if (financeUpdated) stampBaseUpdate('finance');
 
     render();
-    window.alert('Importación global completada. Se detectaron y cargaron automáticamente las bases compatibles (incluye ZIP).');
+    notify('Importación global completada. Se detectaron y cargaron automáticamente las bases compatibles (incluye ZIP).');
   }
 
   async function importContactsFromFile(file) {
@@ -9850,7 +9796,7 @@ Objetivo
       const importedContacts = Array.isArray(parsed?.contacts) ? parsed.contacts : [];
 
       if (!importedContacts.length) {
-        window.alert('El archivo no contiene una lista válida de clientes.');
+        notify('El archivo no contiene una lista válida de clientes.');
         return;
       }
 
@@ -9896,10 +9842,10 @@ Objetivo
 
       stampBaseUpdate('contacts');
       render();
-      window.alert(`Clientes importados correctamente: ${added} agregados y ${updated} actualizados.`);
+      notify(`Clientes importados correctamente: ${added} agregados y ${updated} actualizados.`);
     } catch (error) {
       console.error(error);
-      window.alert('No se pudo importar la lista de clientes. Revisa que el JSON provenga de AndiApp.');
+      notify('No se pudo importar la lista de clientes. Revisa que el JSON provenga de AndiApp.');
     }
   }
 
@@ -10003,7 +9949,7 @@ Objetivo
           const permitted = await ensureWritePermission(rootDir);
 
           if (!permitted) {
-            window.alert('No se concedió permiso de escritura en la carpeta. Se usará la descarga normal como respaldo.');
+            notify('No se concedió permiso de escritura en la carpeta. Se usará la descarga normal como respaldo.');
           } else {
             const imagesFolderName = `erm-proyecta-base-${dateStamp}-imagenes`;
             const imagesDir = await rootDir.getDirectoryHandle(imagesFolderName, { create: true });
@@ -10020,7 +9966,7 @@ Objetivo
               await writable.close();
             }
 
-            window.alert(`Exportación completada. Se guardó el JSON en la carpeta elegida y ${imageEntries.length} imagen(es) dentro de ${imagesFolderName}.`);
+            notify(`Exportación completada. Se guardó el JSON en la carpeta elegida y ${imageEntries.length} imagen(es) dentro de ${imagesFolderName}.`);
             return;
           }
         } catch (error) {
@@ -10028,14 +9974,14 @@ Objetivo
             return;
           }
           console.error(error);
-          window.alert('No fue posible escribir directamente en la carpeta elegida. Se activará la descarga de respaldo.');
+          notify('No fue posible escribir directamente en la carpeta elegida. Se activará la descarga de respaldo.');
         }
       }
 
       const jsonBlob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       downloadBlobFile(jsonBlob, getBackupFileName('database'));
       imageEntries.forEach((entry) => downloadBlobFile(entry.blob, entry.fileName));
-      window.alert(imageEntries.length
+      notify(imageEntries.length
         ? 'Se descargó el JSON y las imágenes por separado como respaldo. Guárdalas en una misma carpeta.'
         : 'Se descargó el JSON de la base. No había imágenes asociadas para exportar.');
       return;
@@ -10054,7 +10000,7 @@ Objetivo
         : (Array.isArray(parsed.productTypes) ? parsed.productTypes : (Array.isArray(parsed.database?.productTypes) ? parsed.database.productTypes : []));
 
       if (!Array.isArray(source)) {
-        window.alert('El archivo no tiene un formato válido para Tipos de producto.');
+        notify('El archivo no tiene un formato válido para Tipos de producto.');
         return;
       }
 
@@ -10069,10 +10015,10 @@ Objetivo
       state.ui.productTypeDraft = null;
       stampBaseUpdate('productTypes');
       render();
-      window.alert(`Tipos de producto importados: ${state.database.productTypes.length}.`);
+      notify(`Tipos de producto importados: ${state.database.productTypes.length}.`);
     } catch (error) {
       console.error(error);
-      window.alert('No se pudo importar Tipos de producto. Revisa el JSON.');
+      notify('No se pudo importar Tipos de producto. Revisa el JSON.');
     }
   }
 
@@ -10085,7 +10031,7 @@ Objetivo
         : (Array.isArray(parsed.externalResources) ? parsed.externalResources : (Array.isArray(parsed.database?.externalResources) ? parsed.database.externalResources : []));
 
       if (!Array.isArray(source)) {
-        window.alert('El archivo no tiene un formato válido para Proveedores.');
+        notify('El archivo no tiene un formato válido para Proveedores.');
         return;
       }
 
@@ -10107,10 +10053,10 @@ Objetivo
       state.ui.externalResourceDraft = null;
       stampBaseUpdate('external');
       render();
-      window.alert(`Proveedores importados: ${state.database.externalResources.length} registros.`);
+      notify(`Proveedores importados: ${state.database.externalResources.length} registros.`);
     } catch (error) {
       console.error(error);
-      window.alert('No se pudo importar Proveedores. Revisa el JSON.');
+      notify('No se pudo importar Proveedores. Revisa el JSON.');
     }
   }
 
@@ -10162,33 +10108,27 @@ Objetivo
     if (!file) return;
 
     const allowedTypes = ['image/webp', 'image/jpeg', 'image/png'];
-    const maxSizeBytes = 150 * 1024;
 
     if (!allowedTypes.includes(file.type)) {
-      window.alert('Formato no permitido. Usa idealmente WebP, o también JPG/PNG liviano.');
-      render();
-      return;
-    }
-
-    if (file.size > maxSizeBytes) {
-      window.alert('La imagen supera el límite de 150 KB. Reduce su tamaño antes de subirla.');
+      notify('Formato no permitido. Usa una imagen WebP, JPG o PNG.');
       render();
       return;
     }
 
     try {
-      const imageDataUrl = await readFileAsDataUrl(file);
+      // Se achica sola (miniatura de 480 px en WebP): ya no hace falta preparar la imagen antes.
+      const { dataUrl: imageDataUrl, mimeType } = await readOrderProductImage(file, 480);
       state.ui.databaseDraft = {
         ...(state.ui.databaseDraft || {}),
         imageDataUrl,
         imageName: file.name,
-        imageMimeType: file.type,
-        imageSizeKb: Math.round(file.size / 1024)
+        imageMimeType: mimeType,
+        imageSizeKb: Math.round((imageDataUrl.length * 3) / 4 / 1024)
       };
       render();
     } catch (error) {
       console.error(error);
-      window.alert('No se pudo cargar la imagen seleccionada.');
+      notify('No se pudo cargar la imagen seleccionada.');
     }
   }
 
@@ -10196,33 +10136,27 @@ Objetivo
     if (!file) return;
 
     const allowedTypes = ['image/webp', 'image/jpeg', 'image/png'];
-    const maxSizeBytes = 200 * 1024;
 
     if (!allowedTypes.includes(file.type)) {
-      window.alert('Formato no permitido para equipamiento. Usa WebP/JPG/PNG.');
-      render();
-      return;
-    }
-
-    if (file.size > maxSizeBytes) {
-      window.alert('La imagen de equipamiento supera el límite de 200 KB.');
+      notify('Formato no permitido para equipamiento. Usa una imagen WebP, JPG o PNG.');
       render();
       return;
     }
 
     try {
-      const imageDataUrl = await readFileAsDataUrl(file);
+      // Se achica sola (640 px en WebP).
+      const { dataUrl: imageDataUrl, mimeType } = await readOrderProductImage(file, 640);
       state.ui.desiredDraft = {
         ...(state.ui.desiredDraft || defaultDesiredDraft()),
         imageDataUrl,
         imageName: file.name,
-        imageMimeType: file.type,
-        imageSizeKb: Math.round(file.size / 1024)
+        imageMimeType: mimeType,
+        imageSizeKb: Math.round((imageDataUrl.length * 3) / 4 / 1024)
       };
       render();
     } catch (error) {
       console.error(error);
-      window.alert('No se pudo cargar la imagen del equipamiento.');
+      notify('No se pudo cargar la imagen del equipamiento.');
     }
   }
 
@@ -10233,7 +10167,7 @@ Objetivo
       const source = Array.isArray(parsed) ? parsed : (parsed.materials || parsed.database?.materials || []);
 
       if (!Array.isArray(source)) {
-        window.alert('El archivo no tiene un formato válido para la base de datos interna.');
+        notify('El archivo no tiene un formato válido para la base de datos interna.');
         return;
       }
 
@@ -10244,11 +10178,11 @@ Objetivo
       state.ui.editingMaterialId = null;
       stampBaseUpdate('database');
       window.ERMStorage.save(state);
-      window.alert(`Base interna importada: ${state.database.materials.length} insumos.`);
+      notify(`Base interna importada: ${state.database.materials.length} insumos.`);
       render();
     } catch (error) {
       console.error(error);
-      window.alert('No se pudo importar el archivo. Revisa que sea un JSON válido exportado desde la app.');
+      notify('No se pudo importar el archivo. Revisa que sea un JSON válido exportado desde la app.');
     }
   }
 
@@ -10416,6 +10350,7 @@ Objetivo
       ? `<div class="ot-composition-bar summary-cost-bar" role="img" aria-label="Composición del costo">${summaryParts.filter((item) => item[1] > 0).map(([key, value]) => `<span class="cost-${key}" style="width:${(value / summaryPartsTotal * 100).toFixed(2)}%"></span>`).join('')}</div>`
       : '';
 
+    const costShareTag = (amount) => ((summary.totalCost || 0) > 0 ? `<span class="summary-share">${formatPercent((Number(amount) || 0) / summary.totalCost)}</span>` : '');
     refs.summaryPanel.innerHTML = `
       <div class="card summary-main-card ${selectedMeta.className} ${marginAchievement.tone === 'gold' ? 'summary-sheen' : ''}">
         <div class="section-title">
@@ -10425,11 +10360,11 @@ Objetivo
 
         <div class="summary-block-title">Costos${qty > 1 ? ` · ${qty} unidades` : ''}</div>
         ${summaryCostBar}
-        <div class="summary-row"><span><i class="cost-dot cost-mat"></i>Materia prima</span><strong>${formatCurrency(summary.materialsTotal)}</strong></div>
-        <div class="summary-row"><span><i class="cost-dot cost-mo"></i>Mano de obra</span><strong>${formatCurrency(summary.laborTotal)}</strong></div>
-        <div class="summary-row"><span><i class="cost-dot cost-cif"></i>CIF operativos</span><strong>${formatCurrency(summary.cifCashTotal)}</strong></div>
-        ${hasRent ? `<div class="summary-row"><span><i class="cost-dot cost-cif"></i>Arriendo (${rentPercent}%)</span><strong>${formatCurrency(summary.cifRentTotal)}</strong></div>` : ''}
-        ${(summary.logisticsTotal || 0) > 0 ? `<div class="summary-row"><span><i class="cost-dot cost-log"></i>Logística</span><strong>${formatCurrency(summary.logisticsTotal)}</strong></div>` : ''}
+        <div class="summary-row"><span><i class="cost-dot cost-mat"></i>Materia prima${costShareTag(summary.materialsTotal)}</span><strong>${formatCurrency(summary.materialsTotal)}</strong></div>
+        <div class="summary-row"><span><i class="cost-dot cost-mo"></i>Mano de obra${costShareTag(summary.laborTotal)}</span><strong>${formatCurrency(summary.laborTotal)}</strong></div>
+        <div class="summary-row"><span><i class="cost-dot cost-cif"></i>CIF operativos${costShareTag(summary.cifCashTotal)}</span><strong>${formatCurrency(summary.cifCashTotal)}</strong></div>
+        ${hasRent ? `<div class="summary-row"><span><i class="cost-dot cost-cif"></i>Arriendo (${rentPercent}%)${costShareTag(summary.cifRentTotal)}</span><strong>${formatCurrency(summary.cifRentTotal)}</strong></div>` : ''}
+        ${(summary.logisticsTotal || 0) > 0 ? `<div class="summary-row"><span><i class="cost-dot cost-log"></i>Logística${costShareTag(summary.logisticsTotal)}</span><strong>${formatCurrency(summary.logisticsTotal)}</strong></div>` : ''}
         <div class="summary-row summary-row-total"><span>Costo total</span><strong>${formatCurrency(summary.totalCost)}</strong></div>
 
         <div class="summary-block-title">${sanitize(selectedMeta.label)}</div>
@@ -11098,7 +11033,8 @@ Objetivo
   }
 
   // Las imágenes se re-codifican a WebP (máx. 1200 px) para que pesen poco; los videos WebM se guardan tal cual.
-  async function readOrderProductImage(file) {
+  // Achica la imagen (lado mayor maxSide px, WebP) para que no infle los datos ni la sincronización.
+  async function readOrderProductImage(file, maxSide = 1200) {
     const original = await readFileAsDataUrl(file);
     const mimeType = String(file.type || '');
     if (!mimeType.startsWith('image/') || mimeType === 'image/gif' || mimeType === 'image/svg+xml') {
@@ -11111,7 +11047,7 @@ Objetivo
         el.onerror = reject;
         el.src = original;
       });
-      const scale = Math.min(1, 1200 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+      const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
       canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
@@ -11417,7 +11353,7 @@ Objetivo
     return results.map((item, index) => `
       <button type="button" class="quote-mat-result ${index === 0 ? 'is-first' : ''}" data-action="quick-add-material" data-id="${sanitize(item.id)}">
         <i class="cost-dot cost-mat"></i>
-        <span class="quote-mat-result-text"><strong>${sanitize(item.name)}</strong><span>${sanitize(item.group || '')}${item.provider ? ` · ${sanitize(item.provider)}` : ''} · ${renderCalculationUnitLabel(item.calculationUnit)}</span></span>
+        <span class="quote-mat-result-text"><strong>${sanitize(item.name)}</strong><span>${renderGroupTag(item.group, 'grp-tag-sm')}${item.provider ? ` · ${sanitize(item.provider)}` : ''} · ${renderCalculationUnitLabel(item.calculationUnit)}</span></span>
         <span class="mono">${formatCurrencySmart(item.unitCost || 0)}</span>
         <span class="quote-mat-add">+ Agregar</span>
       </button>`).join('');
@@ -11485,10 +11421,10 @@ Objetivo
         : 'Selecciona grupo e insumo para ver la fórmula aplicada.';
 
       return `
-        <tr>
+        <tr class="grp-row" style="${groupStyle(currentGroup)}">
           <td class="group-dropdown-cell" data-label="Grupo">
-            <button type="button" class="btn btn-soft picker-trigger-btn" data-action="open-material-group-picker" data-row-id="${line.id}" title="${sanitize(currentGroup || 'Selecciona grupo')}">
-              <span class="picker-trigger-label">${sanitize(currentGroup || 'Selecciona grupo')}</span>
+            <button type="button" class="btn btn-soft picker-trigger-btn grp-trigger" style="${groupStyle(currentGroup)}" data-action="open-material-group-picker" data-row-id="${line.id}" title="${sanitize(currentGroup || 'Selecciona grupo')}">
+              <span class="picker-trigger-label">${currentGroup ? renderGroupTag(currentGroup) : 'Selecciona grupo'}</span>
               <span class="picker-trigger-caret" aria-hidden="true">▾</span>
             </button>
           </td>
@@ -11707,7 +11643,7 @@ Objetivo
           <label for="quote-mat-search">Agregar insumo, servicio o proceso</label>
           <input id="quote-mat-search" type="search" autocomplete="off" value="${sanitize(state.ui.quoteMatQuery || '')}" placeholder="Escribe: mdf, acrílico, laca, láser…" />
           <div id="quote-mat-results" class="quote-mat-results">${renderQuoteMaterialResults(state.ui.quoteMatQuery || '')}</div>
-          ${frequentMaterials.length ? `<div class="quote-mat-frequent"><span class="small">Frecuentes:</span>${frequentMaterials.map((item) => `<button type="button" class="btn btn-soft btn-xs" data-action="quick-add-material" data-id="${sanitize(item.id)}">+ ${sanitize(item.name)}</button>`).join('')}</div>` : ''}
+          ${frequentMaterials.length ? `<div class="quote-mat-frequent"><span class="small">Frecuentes:</span>${frequentMaterials.map((item) => `<button type="button" class="btn btn-soft btn-xs grp-chip" style="${groupStyle(item.group)}" data-action="quick-add-material" data-id="${sanitize(item.id)}" title="${sanitize(item.group || '')}"><i class="grp-dot" aria-hidden="true"></i>+ ${sanitize(item.name)}</button>`).join('')}</div>` : ''}
         </div>
         ${renderQuotePurchaseNotice(calc.quoteSummary)}
         <div class="table-wrap table-compact quote-work-table">
@@ -12890,10 +12826,14 @@ Objetivo
           <div class="ot-composition-bar" role="img" aria-label="${sanitize(parts.map((item) => `${item[1]} ${formatPercent(item[2] / partsTotal)}`).join(', '))}">
             ${parts.filter((item) => item[2] > 0).map((item) => `<span class="cost-${item[0]}" style="width:${(item[2] / partsTotal * 100).toFixed(2)}%"></span>`).join('')}
           </div>
-          <div class="ot-composition-legend">
-            ${parts.map((item) => `<span><i class="cost-${item[0]}"></i>${item[1]} <strong>${formatCurrency(item[2])}</strong> <em>${formatPercent(partsTotal ? item[2] / partsTotal : 0)}</em></span>`).join('')}
-          </div>
+          <table class="ot-composition-table">
+            <thead><tr><th>Sección</th><th>Monto</th><th>% del costo</th><th>% del precio neto</th></tr></thead>
+            <tbody>${parts.map((item) => `<tr class="${item[2] > 0 ? '' : 'is-zero'}"><td><i class="cost-${item[0]}"></i>${item[1]}</td><td class="mono">${formatCurrency(item[2])}</td><td class="mono"><strong>${formatPercent(partsTotal ? item[2] / partsTotal : 0)}</strong></td><td class="mono">${net > 0 ? formatPercent(item[2] / net) : '—'}</td></tr>`).join('')}</tbody>
+            <tfoot><tr><td>Costo total</td><td class="mono">${formatCurrency(partsTotal)}</td><td class="mono">100%</td><td class="mono">${net > 0 ? formatPercent(partsTotal / net) : '—'}</td></tr></tfoot>
+          </table>
         </div>` : '';
+      // Peso de un monto dentro del costo total de la OT (para las tablas de la pestaña Materiales).
+      const costShare = (amount) => (partsTotal > 0 ? formatPercent((Number(amount) || 0) / partsTotal) : '—');
 
       const materialLines = Array.isArray(sum.materialLines) ? sum.materialLines : [];
       const laborLines = Array.isArray(sum.laborLines) ? sum.laborLines : [];
@@ -12961,22 +12901,22 @@ Objetivo
       const unitOf = (line) => sanitize(line.material?.calculationUnit || line.unit || '');
       const materialesTab = (materialLines.length || laborLines.length) ? `
         ${materialLines.length ? `
-          <div class="ot-preview-section-title"><i class="cost-dot cost-mat"></i>Materiales</div>
+          <div class="ot-preview-section-title"><i class="cost-dot cost-mat"></i>Materiales <span class="ot-section-share">${costShare(sum.materialsTotal)} del costo</span></div>
           <div class="table-wrap ot-lines"><table>
-            <thead><tr><th>Insumo</th><th>Cantidad</th><th>Merma</th><th>Subtotal</th></tr></thead>
-            <tbody>${materialLines.map((line) => `<tr><td>${sanitize(line.material?.name || line.name || 'Insumo')}</td><td class="mono">${formatNumber(line.effectiveQuantity ?? line.quantity ?? 0, 0, 2)} ${unitOf(line)}</td><td class="mono">${formatNumber(line.wastePercent || 0, 0, 1)} %</td><td class="mono">${formatCurrency(line.orderTotal || line.lineTotal || 0)}</td></tr>`).join('')}</tbody>
-            <tfoot><tr><td colspan="3">Total materiales</td><td class="mono">${formatCurrency(sum.materialsTotal || 0)}</td></tr></tfoot>
+            <thead><tr><th>Insumo</th><th>Cantidad</th><th>Merma</th><th>Subtotal</th><th>% costo</th></tr></thead>
+            <tbody>${materialLines.map((line) => `<tr><td><i class="grp-dot" style="${groupStyle(line.material?.group || line.group)}" title="${sanitize(line.material?.group || line.group || '')}" aria-hidden="true"></i> ${sanitize(line.material?.name || line.name || 'Insumo')}</td><td class="mono">${formatNumber(line.effectiveQuantity ?? line.quantity ?? 0, 0, 2)} ${unitOf(line)}</td><td class="mono">${formatNumber(line.wastePercent || 0, 0, 1)} %</td><td class="mono">${formatCurrency(line.orderTotal || line.lineTotal || 0)}</td><td class="mono">${costShare(line.orderTotal || line.lineTotal || 0)}</td></tr>`).join('')}</tbody>
+            <tfoot><tr><td colspan="3">Total materiales</td><td class="mono">${formatCurrency(sum.materialsTotal || 0)}</td><td class="mono">${costShare(sum.materialsTotal)}</td></tr></tfoot>
           </table></div>` : ''}
         ${laborLines.length ? `
-          <div class="ot-preview-section-title"><i class="cost-dot cost-mo"></i>Mano de obra</div>
+          <div class="ot-preview-section-title"><i class="cost-dot cost-mo"></i>Mano de obra <span class="ot-section-share">${costShare(sum.laborTotal)} del costo</span></div>
           <div class="table-wrap ot-lines"><table>
-            <thead><tr><th>Persona o recurso</th><th>Horas</th><th>Valor hora real</th><th>Subtotal</th></tr></thead>
-            <tbody>${laborLines.map((line) => `<tr><td>${sanitize(line.employee?.name || line.externalResource?.name || 'Trabajo')}</td><td class="mono">${formatNumber(line.orderHours ?? line.hours ?? 0, 0, 2)} h</td><td class="mono">${formatCurrency(line.realRate || 0)}</td><td class="mono">${formatCurrency(line.orderTotal || 0)}</td></tr>`).join('')}</tbody>
-            <tfoot><tr><td colspan="3">Total mano de obra</td><td class="mono">${formatCurrency(sum.laborTotal || 0)}</td></tr></tfoot>
+            <thead><tr><th>Persona o recurso</th><th>Horas</th><th>Valor hora real</th><th>Subtotal</th><th>% costo</th></tr></thead>
+            <tbody>${laborLines.map((line) => `<tr><td>${sanitize(line.employee?.name || line.externalResource?.name || 'Trabajo')}</td><td class="mono">${formatNumber(line.orderHours ?? line.hours ?? 0, 0, 2)} h</td><td class="mono">${formatCurrency(line.realRate || 0)}</td><td class="mono">${formatCurrency(line.orderTotal || 0)}</td><td class="mono">${costShare(line.orderTotal || 0)}</td></tr>`).join('')}</tbody>
+            <tfoot><tr><td colspan="3">Total mano de obra</td><td class="mono">${formatCurrency(sum.laborTotal || 0)}</td><td class="mono">${costShare(sum.laborTotal)}</td></tr></tfoot>
           </table></div>` : ''}
         <dl class="ot-preview-facts">
-          <div><dt><i class="cost-dot cost-cif"></i>CIF del taller</dt><dd>${formatCurrency(sum.cifTotal || 0)} <span class="small">(${formatNumber(sum.cifHours || 0, 0, 2)} h)</span></dd></div>
-          <div><dt><i class="cost-dot cost-log"></i>Logística</dt><dd>${formatCurrency(sum.logisticsTotal || 0)}</dd></div>
+          <div><dt><i class="cost-dot cost-cif"></i>CIF del taller</dt><dd>${formatCurrency(sum.cifTotal || 0)} <span class="small">(${formatNumber(sum.cifHours || 0, 0, 2)} h · ${costShare(sum.cifTotal)} del costo)</span></dd></div>
+          <div><dt><i class="cost-dot cost-log"></i>Logística</dt><dd>${formatCurrency(sum.logisticsTotal || 0)} <span class="small">(${costShare(sum.logisticsTotal)} del costo)</span></dd></div>
         </dl>
       ` : '<div class="empty-state">Esta OT no guardó el detalle de materiales. Ábrela en el presupuestador para verlo.</div>';
 
@@ -16166,6 +16106,38 @@ Objetivo
     return [...new Set([...defaultGroups, ...state.database.materials.map((item) => item.group).filter(Boolean)])];
   }
 
+  // Color por categoría de insumo (2.3.0): fijo para los grupos de siempre; los grupos nuevos toman uno
+  // de la paleta según su nombre, así el mismo grupo tiene siempre el mismo color en toda la app.
+  const MATERIAL_GROUP_COLORS = {
+    placas: '#2f6fb5',
+    servicio: '#6a3fb0',
+    consumible: '#1f7a3e',
+    accesorio: '#b06a00',
+    pintura: '#c0336b',
+    terminaciones: '#0e7488'
+  };
+  const MATERIAL_GROUP_PALETTE = ['#8a5a2b', '#4d7a1f', '#a33a3a', '#3f5f8a', '#7a4f9a', '#2f7f6f', '#9a7b00', '#5a6b7a'];
+
+  function getMaterialGroupColor(group) {
+    const key = String(group || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    if (!key) return '#8a9099';
+    if (MATERIAL_GROUP_COLORS[key]) return MATERIAL_GROUP_COLORS[key];
+    let hash = 0;
+    for (let i = 0; i < key.length; i += 1) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+    return MATERIAL_GROUP_PALETTE[hash % MATERIAL_GROUP_PALETTE.length];
+  }
+
+  // Etiqueta de grupo con su color (punto + nombre).
+  function renderGroupTag(group, extraClass = '') {
+    const name = String(group || '').trim();
+    if (!name) return '';
+    return `<span class="grp-tag ${extraClass}" style="--grp:${getMaterialGroupColor(name)}"><i class="grp-dot" aria-hidden="true"></i>${sanitize(name)}</span>`;
+  }
+
+  function groupStyle(group) {
+    return `--grp:${getMaterialGroupColor(group)}`;
+  }
+
   function buildFormulaBlock(form, preview) {
     const base = Number(form.baseCost) || 0;
     let formula = '';
@@ -16269,7 +16241,7 @@ Objetivo
               <div class="form-section-title"><span class="form-step">4</span> Imagen opcional</div>
               <div class="m-image-row">
                 <label class="btn btn-soft m-image-btn">Subir imagen<input id="material-image" type="file" accept="image/webp,image/jpeg,image/png" hidden /></label>
-                ${form.imageDataUrl ? `<img class="m-image-thumb" src="${sanitize(form.imageDataUrl)}" alt="Miniatura" /><button type="button" class="btn btn-soft btn-icon" data-action="remove-material-image" title="Quitar imagen" aria-label="Quitar imagen">${iconSvg('trash')}</button>` : '<span class="small">WebP/JPG/PNG · máx. 150 KB</span>'}
+                ${form.imageDataUrl ? `<img class="m-image-thumb" src="${sanitize(form.imageDataUrl)}" alt="Miniatura" /><button type="button" class="btn btn-soft btn-icon" data-action="remove-material-image" title="Quitar imagen" aria-label="Quitar imagen">${iconSvg('trash')}</button>` : '<span class="small">WebP/JPG/PNG · se achica sola</span>'}
               </div>
             </div>
 
@@ -16293,15 +16265,15 @@ Objetivo
       const newestFirst = state.ui.databaseSort !== 'date-asc';
       items.sort((a, b) => (newestFirst ? parseCreatedAtTimestamp(b.createdAt) - parseCreatedAtTimestamp(a.createdAt) : parseCreatedAtTimestamp(a.createdAt) - parseCreatedAtTimestamp(b.createdAt)));
       const rows = items.map((item) => `
-        <tr class="attendance-row-clickable ${item.status === 'Inactivo' ? 'row-inactive' : ''}" data-action="view-material" data-id="${item.id}">
-          <td><strong class="db-item-name">${sanitize(item.name)}</strong><div class="small">${sanitize(item.group || '')} · ${sanitize(item.provider || 'Sin proveedor')}</div></td>
+        <tr class="attendance-row-clickable grp-row ${item.status === 'Inactivo' ? 'row-inactive' : ''}" style="${groupStyle(item.group)}" data-action="view-material" data-id="${item.id}">
+          <td><strong class="db-item-name">${sanitize(item.name)}</strong><div class="small">${renderGroupTag(item.group, 'grp-tag-sm')} ${sanitize(item.provider || 'Sin proveedor')}</div></td>
           <td class="m-num-cell"><strong>${formatCurrencySmart(item.unitCost)}</strong><div class="small">${sanitize(renderCalculationUnitLabel(item.calculationUnit))}</div></td>
         </tr>`).join('');
       return `
         <div class="card">
           ${back('Base de datos', `<span class="pill ok">${items.length}/${state.database.materials.length}</span>`)}
           <div class="ot-order-controls">
-            <button type="button" class="btn btn-soft picker-trigger-btn" data-action="open-db-filter-picker"><span class="picker-trigger-label">Grupo: ${sanitize(activeFilter)}</span><span class="picker-trigger-caret" aria-hidden="true">▾</span></button>
+            <button type="button" class="btn btn-soft picker-trigger-btn" data-action="open-db-filter-picker"><span class="picker-trigger-label">Grupo: ${activeFilter === 'Todos' ? 'Todos' : renderGroupTag(activeFilter)}</span><span class="picker-trigger-caret" aria-hidden="true">▾</span></button>
             <button type="button" class="btn btn-soft" data-action="set-database-sort" data-sort="${newestFirst ? 'date-asc' : 'date-desc'}">Orden: ${newestFirst ? 'más reciente' : 'más antiguo'}</button>
           </div>
           <div class="table-wrap table-compact">
@@ -16401,7 +16373,7 @@ Objetivo
 
   function openDbFilterPicker() {
     const active = (state.ui.databaseFilter === 'Material' ? 'Placas' : state.ui.databaseFilter) || 'Todos';
-    openPickerModal('Filtrar por grupo', ['Todos', ...getMaterialGroupChoices()].map((g) => `<button type="button" class="custom-dropdown-option ${active === g ? 'active' : ''}" data-action="set-database-filter" data-filter="${sanitize(g)}" data-close-picker="1"><span class="option-name">${sanitize(g)}</span></button>`).join(''));
+    openPickerModal('Filtrar por grupo', ['Todos', ...getMaterialGroupChoices()].map((g) => `<button type="button" class="custom-dropdown-option ${active === g ? 'active' : ''}" data-action="set-database-filter" data-filter="${sanitize(g)}" data-close-picker="1"><span class="option-name">${g === 'Todos' ? 'Todos' : renderGroupTag(g)}</span></button>`).join(''));
   }
 
   function detailRows(pairs) {
@@ -16414,7 +16386,7 @@ Objetivo
     openPickerModal(item.name, `
       ${item.imageDataUrl ? `<img class="m-image-thumb m-image-thumb-lg" src="${sanitize(item.imageDataUrl)}" alt="${sanitize(item.name)}" />` : ''}
       ${detailRows([
-        ['Grupo', sanitize(item.group || '')],
+        ['Grupo', renderGroupTag(item.group) || '—'],
         ['Proveedor', sanitize(item.provider || 'Sin proveedor')],
         ['Fecha', sanitize(item.createdAt || '')],
         ['Precio neto', `${formatCurrencySmart(item.baseCost)} · con IVA ${formatCurrencySmart(materialGrossFromNet(item.baseCost))}`],
@@ -16576,8 +16548,9 @@ Objetivo
       const db = parseCreatedAtTimestamp(b.createdAt);
       return (state.ui.databaseSort === 'date-asc' ? da - db : db - da);
     });
+    const groupCounts = state.database.materials.reduce((acc, item) => { acc[item.group] = (acc[item.group] || 0) + 1; return acc; }, {});
     const filterButtons = filterOptions.map((filter) => `
-      <button class="btn filter-chip ${activeFilter === filter ? 'active' : ''}" data-action="set-database-filter" data-filter="${filter}">${filter}</button>
+      <button class="btn filter-chip ${filter !== 'Todos' ? 'grp-chip' : ''} ${activeFilter === filter ? 'active' : ''}" data-action="set-database-filter" data-filter="${sanitize(filter)}" ${filter !== 'Todos' ? `style="${groupStyle(filter)}"` : ''}>${filter !== 'Todos' ? '<i class="grp-dot" aria-hidden="true"></i>' : ''}${sanitize(filter)}${filter !== 'Todos' && groupCounts[filter] ? ` <span class="grp-count">${groupCounts[filter]}</span>` : ''}</button>
     `).join('');
 
     const sortButtons = `
@@ -16599,10 +16572,10 @@ Objetivo
         ? `<strong>Dir:</strong> ${sanitize(item.supplierAddress || 'Sin dirección')}<br><strong>Contacto:</strong> ${sanitize(item.supplierContact || 'Sin contacto')}`
         : '<strong>Dir:</strong> Sin dirección<br><strong>Contacto:</strong> Sin contacto';
       return `
-      <tr class="row-clickable ${item.status === 'Inactivo' ? 'row-inactive' : ''} ${idsEqual(item.id, state.ui.editingMaterialId) ? 'is-selected' : ''}" data-action="edit-material" data-id="${item.id}" title="Abrir ficha">
+      <tr class="row-clickable grp-row ${item.status === 'Inactivo' ? 'row-inactive' : ''} ${idsEqual(item.id, state.ui.editingMaterialId) ? 'is-selected' : ''}" style="${groupStyle(item.group)}" data-action="edit-material" data-id="${item.id}" title="Abrir ficha">
         <td>
           <div class="status-group-cell">
-            <span class="group-cell-label">${sanitize(item.group)}</span>
+            <span class="group-cell-label">${renderGroupTag(item.group)}</span>
             <button class="btn-icon btn-status-plain" title="${item.status === 'Inactivo' ? 'Marcar como activo' : 'Marcar como inactivo'}" aria-label="Cambiar estado" data-action="toggle-material-status" data-id="${item.id}">${item.status === 'Inactivo' ? iconSvg('statusOff') : iconSvg('statusOn')}</button>
           </div>
         </td>
@@ -16736,7 +16709,7 @@ Objetivo
               <div class="form-section-title"><span class="form-step">4</span> Imagen opcional</div>
               <label>Miniatura del ítem</label>
               <input id="material-image" type="file" accept="image/webp,image/jpeg,image/png" />
-              <div class="small">Usa idealmente WebP. También sirve JPG o PNG liviano. Tamaño sugerido: 300 × 300 px y máximo 150 KB.</div>
+              <div class="small">WebP, JPG o PNG. La app la achica sola a una miniatura liviana.</div>
               ${form.imageDataUrl ? `
                 <div class="material-image-preview">
                   <img src="${sanitize(form.imageDataUrl)}" alt="Vista previa" />

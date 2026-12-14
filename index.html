@@ -6,12 +6,12 @@
   <title>AndiApp · Costeo y gestión interna</title>
   <meta name="description" content="Plataforma interna para proyectar escenarios, costear trabajos y organizar órdenes de trabajo." />
   <script>
-    window.ERM_APP_VERSION = '2.2.0';
+    window.ERM_APP_VERSION = '2.3.0';
   </script>
-  <link rel="manifest" href="manifest.json?v=2.2.0" />
-  <link rel="icon" type="image/svg+xml" href="assets/logo/logoapp.svg?v=2.2.0" />
-  <link rel="icon" type="image/png" sizes="32x32" href="assets/logo/icons/logoapp-32.png?v=2.2.0" />
-  <link rel="apple-touch-icon" sizes="180x180" href="assets/logo/icons/logoapp-180.png?v=2.2.0" />
+  <link rel="manifest" href="manifest.json?v=2.3.0" />
+  <link rel="icon" type="image/svg+xml" href="assets/logo/logoapp.svg?v=2.3.0" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/logo/icons/logoapp-32.png?v=2.3.0" />
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/logo/icons/logoapp-180.png?v=2.3.0" />
   <meta name="theme-color" content="#15181D" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -19,7 +19,7 @@
   <meta name="apple-mobile-web-app-title" content="AndiApp" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link rel="stylesheet" href="assets/css/styles.css?v=2.2.0" />
+  <link rel="stylesheet" href="assets/css/styles.css?v=2.3.0" />
 </head>
 <body>
   <div id="session-panel" class="session-panel is-hidden" aria-hidden="true">
@@ -46,7 +46,7 @@
 
   <aside class="app-sidebar" aria-label="Menú principal">
     <div class="sidebar-brand">
-      <img src="assets/logo/andiworks-cara-negativa.svg?v=2.2.0" alt="" width="30" height="32" />
+      <img src="assets/logo/andiworks-cara-negativa.svg?v=2.3.0" alt="" width="30" height="32" />
       <span class="sidebar-brand-text"><strong>AndiApp</strong><small>by AndiWorks<b>.cl</b></small></span>
     </div>
     <button type="button" class="btn-new" data-action="toggle-new-menu" aria-expanded="false" aria-controls="new-menu">+ Nuevo</button>
@@ -95,7 +95,7 @@
 
   <div class="app-shell">
     <header class="mobile-topbar">
-      <img src="assets/logo/andiworks-cara-negativa.svg?v=2.2.0" alt="" width="24" height="26" />
+      <img src="assets/logo/andiworks-cara-negativa.svg?v=2.3.0" alt="" width="24" height="26" />
       <span id="mobile-section-title" class="mobile-section-title">AndiApp</span>
     </header>
 
@@ -127,12 +127,11 @@
     <footer class="app-footer">
       <span>
         Desarrollado por Andrés Baeza Jordán · <a href="https://andiworks.cl" target="_blank" rel="noopener noreferrer">andiworks.cl</a> / 2026
-        · <strong id="footer-app-version">Versión 2.0.0 estable</strong>
+        · <strong id="footer-app-version">Versión 2.3.0 estable</strong>
       </span>
       <div class="footer-actions">
         <button id="theme-toggle-btn" class="btn btn-soft btn-footer-icon" data-action="toggle-theme" title="Cambiar tema" aria-label="Cambiar tema">◐</button>
         <button class="btn btn-soft btn-footer-icon" data-action="open-notes" title="Mini notas" aria-label="Mini notas">✎</button>
-        <button class="btn btn-soft btn-footer-icon" data-action="open-ai-brief" title="Base IA del proyecto" aria-label="Base IA del proyecto">IA</button>
       </div>
     </footer>
   </div>
@@ -148,21 +147,6 @@
           <button class="btn btn-soft btn-notes-tool" data-action="notes-bullet" title="Lista" aria-label="Lista">•</button>
           <button class="btn btn-soft btn-notes-tool" data-action="clear-notes" title="Limpiar" aria-label="Limpiar">↺</button>
         </div>
-      </div>
-    </div>
-  </div>
-
-  <div id="ai-brief-modal" class="notes-modal is-hidden" aria-hidden="true">
-    <div class="notes-modal-backdrop" data-action="close-ai-brief"></div>
-    <div class="notes-modal-card update-modal-card" role="dialog" aria-modal="true" aria-labelledby="ai-brief-title">
-      <div class="section-title">
-        <h3 id="ai-brief-title">Base IA del proyecto</h3>
-      </div>
-      <p class="subtitle">Documento maestro para transferir contexto del proyecto a otra IA.</p>
-      <textarea id="ai-brief-content" class="notes-textarea" readonly></textarea>
-      <div class="inline-actions">
-        <button class="btn btn-primary" data-action="copy-ai-brief">Copiar texto</button>
-        <button class="btn btn-soft" data-action="close-ai-brief">Cerrar</button>
       </div>
     </div>
   </div>
@@ -269,15 +253,26 @@
       new MutationObserver(updateDock).observe(document.body, { childList: true });
     })();
   </script>
-  <script src="assets/js/data.js?v=2.2.0"></script>
-  <script src="assets/js/storage.js?v=2.2.0"></script>
-  <script src="assets/js/calculations.js?v=2.2.0"></script>
+  <script src="assets/js/ui-dialogs.js?v=2.3.0"></script>
+  <script src="assets/js/data.js?v=2.3.0"></script>
+  <script src="assets/js/storage.js?v=2.3.0"></script>
+  <script src="assets/js/calculations.js?v=2.3.0"></script>
   <script src="assets/js/vendor/jszip.min.js"></script>
   <script src="assets/js/vendor/jspdf.umd.min.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
   <script src="assets/js/firebase-config.js"></script>
-  <script src="assets/js/sync.js?v=2.2.0"></script>
+  <script src="assets/js/sync.js?v=2.3.0"></script>
+  <script>
+    // Funcionamiento sin conexión (sw.js): guarda la app para abrirla sin señal.
+    if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').catch(function (error) {
+          console.warn('No se pudo activar el modo sin conexión.', error);
+        });
+      });
+    }
+  </script>
 </body>
 </html>

@@ -50,6 +50,10 @@
   let pushing = false;
   const lastPushed = {};
   const knownChunks = new Set();
+  // Imagen o PDF ya subido (data URL → { h, n }): no se vuelve a calcular su hash en cada sincronización.
+  const blobRefs = new Map();
+  // Texto para comparar ramas sin copiar las imágenes (ERMStorage.compactJson las cambia por referencias).
+  const fingerprint = (value) => (window.ERMStorage?.compactJson ? window.ERMStorage.compactJson(value) : JSON.stringify(value));
 
   // ---------- estilos y UI ----------
   const style = document.createElement('style');
@@ -100,7 +104,11 @@
   };
 
   const signOutSession = async () => {
-    if (dirty && !window.confirm('Hay cambios sin sincronizar. ¿Cerrar sesión de todos modos?')) return;
+    window.ERMStorage?.flush?.();
+    if (dirty && !(await flushNow())) {
+      const ok = await window.ERMDialog.confirm('Hay cambios que aún no se sincronizan con la nube (¿sin conexión?). Si cierras sesión ahora, se pueden perder. ¿Cerrar sesión de todos modos?', { title: 'Cambios sin sincronizar', okLabel: 'Cerrar sesión', danger: true });
+      if (!ok) return;
+    }
     await auth.signOut();
     window.location.reload();
   };
@@ -192,20 +200,33 @@
     return Array.from(new Uint8Array(digest)).slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join('');
   }
 
+  // Sin conexión, Firestore guarda cada escritura en su cola local (IndexedDB) al instante, pero la promesa
+  // no termina hasta que vuelve la señal. Esperarla dejaba la subida a medias; offline se encola y se sigue.
+  // La cola sobrevive a recargas y se envía sola al reconectar.
+  const commit = (promise) => {
+    if (navigator.onLine !== false) return promise;
+    promise.catch((error) => console.warn('Escritura pendiente rechazada por Firestore.', error));
+    return undefined;
+  };
+
   async function putChunked(text) {
     const hash = await sha256(text);
     const total = Math.max(1, Math.ceil(text.length / CHUNK_CHARS));
     for (let i = 0; i < total; i += 1) {
       const id = `${hash}_${i}`;
       if (knownChunks.has(id)) continue;
-      await chunksCol().doc(id).set({ d: text.slice(i * CHUNK_CHARS, (i + 1) * CHUNK_CHARS) });
+      await commit(chunksCol().doc(id).set({ d: text.slice(i * CHUNK_CHARS, (i + 1) * CHUNK_CHARS) }));
       knownChunks.add(id);
     }
     return { h: hash, n: total };
   }
 
+  // Sin conexión se lee directo de la caché local de Firestore (persistentLocalCache) en vez de esperar
+  // a que la red falle: así la app abre en el taller sin señal con los datos de la última sincronización.
+  const readOptions = () => (navigator.onLine === false ? { source: 'cache' } : undefined);
+
   async function getChunked(hash, total) {
-    const docs = await Promise.all(Array.from({ length: total }, (_, i) => chunksCol().doc(`${hash}_${i}`).get()));
+    const docs = await Promise.all(Array.from({ length: total }, (_, i) => chunksCol().doc(`${hash}_${i}`).get(readOptions())));
     return docs.map((snap, i) => {
       if (!snap.exists) throw new Error(`Falta el trozo ${hash}_${i}`);
       knownChunks.add(`${hash}_${i}`);
@@ -238,8 +259,12 @@
     collectBlobs(branchValue, blobs);
     const tokens = new Map();
     for (const blob of blobs) {
-      const { h, n } = await putChunked(blob);
-      tokens.set(blob, `ermblob:${h}:${n}`);
+      let ref = blobRefs.get(blob);
+      if (!ref) {
+        ref = await putChunked(blob);
+        blobRefs.set(blob, ref);
+      }
+      tokens.set(blob, `ermblob:${ref.h}:${ref.n}`);
     }
     return JSON.stringify(replaceDeep(branchValue, (str) => tokens.get(str) || str));
   }
@@ -255,14 +280,20 @@
     const resolved = new Map();
     await Promise.all(Array.from(tokens).map(async (token) => {
       const [, h, n] = token.split(':');
-      resolved.set(token, await getChunked(h, Number(n)));
+      const blob = await getChunked(h, Number(n));
+      resolved.set(token, blob);
+      blobRefs.set(blob, { h, n: Number(n) });
     }));
     return replaceDeep(parsed, (str) => (isToken(str) ? resolved.get(str) : str));
   }
 
   // ---------- pull / push ----------
   async function pull() {
-    const snap = await manifestRef().get();
+    const offline = navigator.onLine === false;
+    const snap = await manifestRef().get(readOptions());
+    // Sin conexión, "no existe" solo significa que este equipo nunca sincronizó: no se arranca, porque
+    // tratarlo como cuenta nueva subiría datos viejos encima de la nube al volver la señal.
+    if (!snap.exists && offline) throw new Error('Sin conexión y sin copia local de los datos.');
     if (!snap.exists) return null;
     const branches = snap.data().branches || {};
     const result = {};
@@ -270,7 +301,7 @@
       const { h, n } = branches[branch];
       const json = await getChunked(h, n);
       result[branch] = await decodeBranch(json);
-      lastPushed[branch] = JSON.stringify(result[branch]);
+      lastPushed[branch] = fingerprint(result[branch]);
       lastPushed[`ref:${branch}`] = { h, n };
     }));
     return result;
@@ -294,7 +325,7 @@
       const stale = [];
       for (const branch of SYNC_BRANCHES) {
         if (memory[branch] === undefined) continue;
-        const current = JSON.stringify(memory[branch]);
+        const current = fingerprint(memory[branch]);
         if (current === lastPushed[branch]) continue;
         const ref = await putChunked(await encodeBranch(memory[branch]));
         update[branch] = ref;
@@ -304,7 +335,7 @@
         lastPushed[`ref:${branch}`] = ref;
       }
       if (Object.keys(update).length) {
-        await manifestRef().set({ branches: update, updatedAt: Date.now(), device: deviceId }, { merge: true });
+        await commit(manifestRef().set({ branches: update, updatedAt: Date.now(), device: deviceId }, { merge: true }));
         for (const old of stale) {
           for (let i = 0; i < old.n; i += 1) {
             knownChunks.delete(`${old.h}_${i}`);
@@ -312,7 +343,8 @@
           }
         }
       }
-      setStatus(dirty ? '☁ Cambios pendientes…' : '☁ Sincronizado');
+      if (navigator.onLine === false) setStatus('☁ Sin conexión: guardado aquí, se sube al volver la señal');
+      else setStatus(dirty ? '☁ Cambios pendientes…' : '☁ Sincronizado');
     } catch (error) {
       console.error('Error al sincronizar con Firebase.', error);
       dirty = true;
@@ -340,12 +372,23 @@
       banner.className = 'sync-banner';
       banner.innerHTML = 'Se actualizaron datos desde otro dispositivo. <button type="button" class="btn btn-soft">Recargar</button>';
       banner.querySelector('button').addEventListener('click', async () => {
+        window.ERMStorage?.flush?.();
         if (dirty) await flush();
         window.location.reload();
       });
       document.body.appendChild(banner);
     }, () => {});
   }
+
+  // Sincroniza ya (botón "Guardar Bases", cerrar sesión). Devuelve true si todo quedó en la nube.
+  async function flushNow() {
+    window.ERMStorage?.flush?.();
+    clearTimeout(pushTimer);
+    for (let i = 0; pushing && i < 200; i += 1) await new Promise((resolve) => setTimeout(resolve, 100));
+    if (dirty) await flush();
+    return navigator.onLine !== false && !dirty && !pushing;
+  }
+  window.ERMSync = { flushNow };
 
   window.addEventListener('beforeunload', (event) => {
     if (dirty) { event.preventDefault(); event.returnValue = ''; }
@@ -360,7 +403,9 @@
     } catch (error) {
       hideLoading();
       console.error('No se pudieron descargar los datos.', error);
-      window.alert('No se pudieron descargar los datos de Firebase. Revisa tu conexión y recarga; no se iniciará la app para no sobrescribir datos.');
+      window.ERMDialog.alert(navigator.onLine === false
+        ? 'Estás sin conexión y este equipo aún no tiene una copia de tus datos. Conéctate una vez para descargarlos; después la app también abre sin señal.'
+        : 'No se pudieron descargar los datos de Firebase. Revisa tu conexión y recarga; no se iniciará la app para no sobrescribir datos.', { title: 'Sin conexión' });
       return;
     }
 
@@ -391,7 +436,9 @@
     hideLoading();
     ensureBadge();
     revealSessionPanel();
-    setStatus('☁ Sincronizado');
+    setStatus(navigator.onLine === false ? '☁ Sin conexión: los cambios se guardan aquí' : '☁ Sincronizado');
+    window.addEventListener('offline', () => setStatus('☁ Sin conexión: los cambios se guardan aquí'));
+    window.addEventListener('online', () => { setStatus('☁ Conectado, sincronizando…'); scheduleFlush(); });
     watchRemoteChanges();
     startApp();
     if (seedFromLegacy) scheduleFlush();

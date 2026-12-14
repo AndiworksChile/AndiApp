@@ -4,6 +4,7 @@
 !/.gitignore
 !/index.html
 !/manifest.json
+!/sw.js
 !/package.json
 !/package-lock.json
 !/CLAUDE.md

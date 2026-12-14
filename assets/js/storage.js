@@ -555,9 +555,45 @@ window.ERMStorage = (() => {
     }
   }
 
+  // Texto compacto del estado (2.3.0): las imágenes y PDF incrustados (data: URL largos) se reemplazan por
+  // una referencia corta "ermref:N". Sirve para comparar o copiar el estado (Deshacer, sincronización) sin
+  // duplicar megabytes de imágenes en cada clic. expandJson() devuelve las imágenes originales.
+  // Las referencias solo viven en memoria: nunca se guardan ni se exportan.
+  const BLOB_MIN_CHARS = 2000;
+  const blobToToken = new Map();
+  const tokenToBlob = new Map();
+  const isInlineBlob = (value) => typeof value === 'string' && value.length > BLOB_MIN_CHARS && value.startsWith('data:');
+
+  function blobToken(value) {
+    let token = blobToToken.get(value);
+    if (!token) {
+      token = `ermref:${blobToToken.size + 1}`;
+      blobToToken.set(value, token);
+      tokenToBlob.set(token, value);
+    }
+    return token;
+  }
+
+  function compactJson(value) {
+    return JSON.stringify(value, (key, item) => (isInlineBlob(item) ? blobToken(item) : item));
+  }
+
+  function expandJson(text) {
+    return JSON.parse(text, (key, item) => (typeof item === 'string' && item.startsWith('ermref:') && tokenToBlob.has(item) ? tokenToBlob.get(item) : item));
+  }
+
   let quotaWarned = false;
 
-  function save(state) {
+  // Guardado agrupado (2.3.0): render() pide guardar en cada cambio, pero escribir el estado completo
+  // (localStorage o Firestore) en cada clic era lo más lento de la app. Ahora save() marca el estado como
+  // pendiente y lo escribe una sola vez tras SAVE_DELAY_MS sin cambios nuevos. flush() escribe de inmediato
+  // y se llama solo al ocultar o cerrar la pestaña, para no perder nada.
+  const SAVE_DELAY_MS = 400;
+  let pendingState = null;
+  let saveTimer = null;
+  const changeListeners = [];
+
+  function writeNow(state) {
     try {
       if (backend) backend.write(state);
       else localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
@@ -566,12 +602,46 @@ window.ERMStorage = (() => {
       console.error('No se pudo guardar el estado en localStorage.', error);
       if (!quotaWarned) {
         quotaWarned = true;
-        window.alert('No se pudieron guardar los últimos cambios: el almacenamiento del navegador está lleno. Exporta un respaldo desde la Central de respaldos y elimina adjuntos (PDF/imágenes) pesados.');
+        const message = 'No se pudieron guardar los últimos cambios: el almacenamiento del navegador está lleno. Exporta un respaldo desde la Central de respaldos y elimina adjuntos (PDF/imágenes) pesados.';
+        if (window.ERMDialog) window.ERMDialog.alert(message, { title: 'Almacenamiento lleno' });
+        else window.alert(message);
       }
     }
   }
 
+  function flush() {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (!pendingState) return;
+    const state = pendingState;
+    pendingState = null;
+    writeNow(state);
+  }
+
+  // options.immediate: escribe ya (por ejemplo, antes de volver a leer con load()).
+  function save(state, options = {}) {
+    pendingState = state;
+    changeListeners.forEach((listener) => { try { listener(); } catch (error) { console.warn(error); } });
+    if (options.immediate) { flush(); return; }
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(flush, SAVE_DELAY_MS);
+  }
+
+  function hasPendingSave() {
+    return Boolean(pendingState);
+  }
+
+  // Avisa cada vez que se pide guardar (lo usa Deshacer para saber que los datos cambiaron).
+  function onChange(listener) {
+    if (typeof listener === 'function') changeListeners.push(listener);
+  }
+
+  window.addEventListener('pagehide', flush);
+  window.addEventListener('beforeunload', flush);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flush(); });
+
   function reset() {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    pendingState = null;
     const fresh = deepClone(window.ERMDefaults);
     if (backend) backend.write(fresh);
     else localStorage.removeItem(STORAGE_KEY);
@@ -583,7 +653,7 @@ window.ERMStorage = (() => {
   }
 
   return {
-    load, save, reset, setBackend, normalizeQuotePriceMode,
+    load, save, flush, hasPendingSave, onChange, compactJson, expandJson, reset, setBackend, normalizeQuotePriceMode,
     migrateMaterialsToNetBasis, isPendingNetReview, suggestLegacyNet, convertLegacyMaterial, refreshCostBasis
   };
 })();
